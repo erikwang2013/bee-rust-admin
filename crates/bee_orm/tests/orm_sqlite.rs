@@ -240,3 +240,34 @@ async fn bound_values_keep_their_type() {
     assert!(rows[0]["b"].is_array());
     assert_eq!(bee_orm::decode::<Vec<u8>>(&rows[0], "b").unwrap(), vec![1, 2, 3]);
 }
+
+#[derive(Model, Debug, Clone, PartialEq)]
+struct UniqueItem {
+    #[bee(pk, auto)]
+    id: i64,
+    #[bee(unique)]
+    code: String,
+    name: String,
+}
+
+#[tokio::test]
+async fn migrate_sync_creates_unique_index_and_rejects_duplicates() {
+    let pool = Pool::connect(":memory:", 1).unwrap();
+    bee_orm::migrate::sync::<UniqueItem, _>(&pool).await.unwrap();
+
+    let first = UniqueItem { id: 0, code: "abc".into(), name: "one".into() };
+    first.create(&pool).await.unwrap();
+
+    // Re-sync is idempotent (the index already exists).
+    bee_orm::migrate::sync::<UniqueItem, _>(&pool).await.unwrap();
+
+    let dup = UniqueItem { id: 0, code: "abc".into(), name: "two".into() };
+    let err = dup.create(&pool).await.unwrap_err();
+    assert!(err.to_string().contains("UNIQUE"), "{err}");
+
+    let rows = pool.query("PRAGMA index_list(uniqueitems)", &[]).await.unwrap();
+    assert!(
+        rows.iter().any(|row| row["name"] == "uniqueitems_code_uniq" && row["unique"] == 1),
+        "{rows:?}"
+    );
+}

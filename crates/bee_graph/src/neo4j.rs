@@ -13,11 +13,31 @@ use crate::{
 pub struct Neo4j {
     client: Client,
     base_url: String,
+    auth: Option<(String, String)>,
 }
 
 impl Neo4j {
+    /// No credentials: works only against a server with auth disabled. Use
+    /// [`Neo4j::with_basic_auth`] for a standard Neo4j server.
     pub fn new(base_url: impl Into<String>) -> Self {
-        Self { client: http_client(), base_url: base_url.into() }
+        Self { client: http_client(), base_url: base_url.into(), auth: None }
+    }
+
+    /// Send HTTP Basic auth (`Authorization: Basic …`) on every request.
+    pub fn with_basic_auth(
+        mut self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        self.auth = Some((username.into(), password.into()));
+        self
+    }
+
+    fn request(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.auth {
+            Some((username, password)) => req.basic_auth(username, Some(password)),
+            None => req,
+        }
     }
 
     async fn run(
@@ -26,11 +46,11 @@ impl Neo4j {
         parameters: Properties,
     ) -> Result<serde_json::Value, GraphError> {
         let res = self
-            .client
-            .post(format!("{}/db/neo4j/tx/commit", self.base_url))
-            .json(&serde_json::json!({
-                "statements": [{ "statement": statement, "parameters": parameters }]
-            }))
+            .request(self.client.post(format!("{}/db/neo4j/tx/commit", self.base_url)).json(
+                &serde_json::json!({
+                    "statements": [{ "statement": statement, "parameters": parameters }]
+                }),
+            ))
             .send()
             .await
             .map_err(conn_err)?;
@@ -279,5 +299,22 @@ mod tests {
         let res = db.query("MATCH (n) RETURN n.name, n.age", None).await.unwrap();
         assert_eq!(res.columns, vec!["name", "age"]);
         assert_eq!(res.rows[0], serde_json::json!(["Alice", 30]));
+    }
+
+    #[tokio::test]
+    async fn basic_auth_is_sent_when_configured() {
+        let base = mock(vec![(
+            "/db/neo4j/tx/commit",
+            post(|req: Request<Body>| async move {
+                assert_eq!(
+                    req.headers().get("authorization").and_then(|v| v.to_str().ok()),
+                    Some("Basic dXNlcjpwYXNz")
+                );
+                (StatusCode::OK, axum::Json(serde_json::json!({"results": [{}], "errors": []})))
+            }),
+        )])
+        .await;
+        let db = Neo4j::new(base).with_basic_auth("user", "pass");
+        db.query("RETURN 1", None).await.unwrap();
     }
 }

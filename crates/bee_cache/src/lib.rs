@@ -1,6 +1,7 @@
 // Copyright (c) 2026 erik <erik@erik.xyz> — https://erik.xyz
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -18,6 +19,9 @@ pub use redis_cache::{RedisCache, RedisOptions, RedisPoolStatus};
 mod redis_ha;
 #[cfg(feature = "redis-sentinel")]
 mod redis_sentinel;
+#[cfg(any(feature = "redis", feature = "memcache"))]
+#[doc(hidden)]
+pub mod shared;
 #[cfg(feature = "redis-sentinel")]
 pub use redis_sentinel::RedisSentinelCache;
 #[cfg(feature = "redis-cluster")]
@@ -58,14 +62,30 @@ struct MemoryEntry {
     ttl: Option<Duration>,
 }
 
+/// How many writes happen between sweeps of expired entries. Expired keys are
+/// removed when read, but keys that are never read again would otherwise stay
+/// in the map forever.
+const SWEEP_EVERY: u64 = 256;
+
 /// An in-memory cache backed by `Arc<RwLock<HashMap<String, MemoryEntry>>>` with TTL expiry.
+/// Expired entries are dropped on read and swept periodically on write, so an
+/// expired key that is never read again is still reclaimed.
 pub struct MemoryCache {
     store: Arc<RwLock<HashMap<String, MemoryEntry>>>,
+    writes: AtomicU64,
 }
 
 impl MemoryCache {
     pub fn new() -> Self {
-        Self { store: Arc::new(RwLock::new(HashMap::new())) }
+        Self { store: Arc::new(RwLock::new(HashMap::new())), writes: AtomicU64::new(0) }
+    }
+
+    fn maybe_sweep(&self, store: &mut HashMap<String, MemoryEntry>) {
+        if !(self.writes.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(SWEEP_EVERY) {
+            return;
+        }
+        let now = Instant::now();
+        store.retain(|_, entry| entry.expires_at.is_none_or(|expires_at| now < expires_at));
     }
 }
 
@@ -103,7 +123,9 @@ impl Cache for MemoryCache {
         let ttl = ttl.map(Duration::from_secs);
         let expires_at = ttl.map(|d| Instant::now() + d);
         let entry = MemoryEntry { value, expires_at, ttl };
-        self.store.write().await.insert(key.to_string(), entry);
+        let mut store = self.store.write().await;
+        store.insert(key.to_string(), entry);
+        self.maybe_sweep(&mut store);
         Ok(())
     }
 
@@ -114,35 +136,45 @@ impl Cache for MemoryCache {
 
     async fn incr(&self, key: &str) -> Result<i64, CacheError> {
         let mut store = self.store.write().await;
-
-        let entry = store.entry(key.to_string());
-        match entry {
-            std::collections::hash_map::Entry::Occupied(mut occ) => {
-                if let Some(expires_at) = occ.get().expires_at
-                    && Instant::now() >= expires_at
-                {
-                    // Refresh with the original TTL instead of dropping it, so
-                    // the counter keeps expiring.
-                    let ttl = occ.get().ttl;
-                    let expires_at = ttl.map(|d| Instant::now() + d);
-                    occ.insert(MemoryEntry { value: b"1".to_vec(), expires_at, ttl });
-                    return Ok(1);
+        let result = {
+            let entry = store.entry(key.to_string());
+            match entry {
+                std::collections::hash_map::Entry::Occupied(mut occ) => {
+                    if let Some(expires_at) = occ.get().expires_at
+                        && Instant::now() >= expires_at
+                    {
+                        // Refresh with the original TTL instead of dropping it,
+                        // so the counter keeps expiring.
+                        let ttl = occ.get().ttl;
+                        let expires_at = ttl.map(|d| Instant::now() + d);
+                        occ.insert(MemoryEntry { value: b"1".to_vec(), expires_at, ttl });
+                        Ok(1)
+                    } else {
+                        let current: i64 = String::from_utf8_lossy(&occ.get().value)
+                            .trim()
+                            .parse()
+                            .map_err(|_| {
+                                CacheError::SerializeError(format!(
+                                    "value for key '{key}' is not an integer"
+                                ))
+                            })?;
+                        let new_value = current + 1;
+                        occ.get_mut().value = new_value.to_string().into_bytes();
+                        Ok(new_value)
+                    }
                 }
-                let current: i64 =
-                    String::from_utf8_lossy(&occ.get().value).trim().parse().map_err(|_| {
-                        CacheError::SerializeError(format!(
-                            "value for key '{key}' is not an integer"
-                        ))
-                    })?;
-                let new_value = current + 1;
-                occ.get_mut().value = new_value.to_string().into_bytes();
-                Ok(new_value)
+                std::collections::hash_map::Entry::Vacant(vac) => {
+                    vac.insert(MemoryEntry { value: b"1".to_vec(), expires_at: None, ttl: None });
+                    Ok(1)
+                }
             }
-            std::collections::hash_map::Entry::Vacant(vac) => {
-                vac.insert(MemoryEntry { value: b"1".to_vec(), expires_at: None, ttl: None });
-                Ok(1)
-            }
+        };
+        // Sweep after the entry operation so this incr's own refreshed TTL is
+        // never dropped by the sweep.
+        if result.is_ok() {
+            self.maybe_sweep(&mut store);
         }
+        result
     }
 }
 
@@ -239,5 +271,40 @@ mod tests {
         let entry = store.get("counter").unwrap();
         assert!(entry.expires_at.is_some());
         assert!(entry.expires_at.unwrap() > Instant::now());
+    }
+
+    #[tokio::test]
+    async fn expired_entries_are_swept_even_when_never_read() {
+        let cache = MemoryCache::new();
+        {
+            let mut store = cache.store.write().await;
+            for i in 0..10 {
+                store.insert(
+                    format!("expired-{i}"),
+                    MemoryEntry {
+                        value: b"x".to_vec(),
+                        expires_at: Some(Instant::now() - Duration::from_secs(1)),
+                        ttl: Some(Duration::from_secs(1)),
+                    },
+                );
+            }
+            store.insert(
+                "live".to_string(),
+                MemoryEntry { value: b"v".to_vec(), expires_at: None, ttl: None },
+            );
+        }
+
+        // The sweep fires on the SWEEP_EVERY-th write; the expired keys were
+        // never read and must still be gone afterwards.
+        for _ in 0..SWEEP_EVERY - 1 {
+            cache.set("probe", b"x".to_vec(), None).await.unwrap();
+        }
+        assert_eq!(cache.store.read().await.len(), 12);
+        cache.set("probe", b"x".to_vec(), None).await.unwrap();
+
+        let store = cache.store.read().await;
+        assert_eq!(store.len(), 2);
+        assert!(store.contains_key("live"));
+        assert!(store.contains_key("probe"));
     }
 }

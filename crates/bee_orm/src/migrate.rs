@@ -52,6 +52,10 @@
 //!
 //! - No identifiers are quoted (rounds-1–3 convention): names come from
 //!   macro idents or your own literals.
+//! - [`Model::indexes`] (`#[bee(index)]` / `#[bee(unique)]`) are created as
+//!   `{table}_{column}_idx` / `_uniq` by [`create_table`], [`sync`] and
+//!   [`add_missing_columns`] after their columns exist; an index whose column
+//!   is still missing is skipped until a later add-column run creates it.
 //! - A missing table seen by `add_missing_columns` alone reports every column
 //!   missing, and the first `ALTER` fails with the driver's no-such-table
 //!   error ([`sync`] creates the table first).
@@ -106,6 +110,7 @@ pub async fn create_table_with<M: Model, D: Db + ?Sized>(
         let ddl = join_table_sql::<M>(def, dialect, options, &join_table, &table, &target_table)?;
         db.execute(&ddl, &[]).await?;
     }
+    create_indexes::<M, D>(db, dialect, &table).await?;
     Ok(())
 }
 
@@ -152,7 +157,63 @@ pub async fn add_missing_columns_with<M: Model, D: Db + ?Sized>(
             add_constraint(db, &table, column).await?;
         }
     }
+    create_indexes::<M, D>(db, dialect, &table).await?;
     Ok(affected)
+}
+
+/// Create every index [`Model::indexes`] declares whose column exists in the
+/// table. `Sqlite` / `Postgres` use `CREATE [UNIQUE] INDEX IF NOT EXISTS`;
+/// MySQL has no `IF NOT EXISTS` for indexes, so it checks
+/// `information_schema.statistics` first. A column that is not in the table
+/// yet is skipped here — `add_missing_columns` adds it and then calls this
+/// again.
+async fn create_indexes<M: Model + ?Sized, D: Db + ?Sized>(
+    db: &D,
+    dialect: Dialect,
+    table: &str,
+) -> Result<()> {
+    let indexes = M::indexes();
+    if indexes.is_empty() {
+        return Ok(());
+    }
+    let existing = existing_columns::<D>(db, dialect, table).await?;
+    for index in indexes {
+        if !existing.iter().any(|name| name == index.column) {
+            continue;
+        }
+        let (suffix, unique) = if index.unique { ("uniq", "UNIQUE ") } else { ("idx", "") };
+        let name = format!("{table}_{}_{suffix}", index.column);
+        match dialect {
+            Dialect::Sqlite | Dialect::Postgres => {
+                let ddl = format!(
+                    "CREATE {unique}INDEX IF NOT EXISTS {name} ON {table} ({})",
+                    index.column
+                );
+                db.execute(&ddl, &[]).await?;
+            }
+            Dialect::Mysql => {
+                if index_exists_mysql(db, table, &name).await? {
+                    continue;
+                }
+                let ddl = format!("CREATE {unique}INDEX {name} ON {table} ({})", index.column);
+                db.execute(&ddl, &[]).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a named index exists on `table` (MySQL, which lacks
+/// `CREATE INDEX IF NOT EXISTS`).
+async fn index_exists_mysql<D: Db + ?Sized>(db: &D, table: &str, name: &str) -> Result<bool> {
+    let rows = db
+        .query(
+            "SELECT index_name AS name FROM information_schema.statistics \
+             WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ? LIMIT 1",
+            &[Value::Text(table.into()), Value::Text(name.into())],
+        )
+        .await?;
+    Ok(!rows.is_empty())
 }
 
 /// [`create_table`] then [`add_missing_columns`] — the boot-time call.

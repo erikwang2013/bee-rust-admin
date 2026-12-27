@@ -51,6 +51,15 @@ impl SearchEngine for OpenSearch {
         self.0.search(index, query).await
     }
 
+    async fn search_scroll(
+        &self,
+        index: &str,
+        query: SearchQuery,
+        keep_alive: &str,
+    ) -> Result<SearchResult, SearchError> {
+        self.0.search_scroll(index, query, keep_alive).await
+    }
+
     async fn scroll(&self, handle: ScrollHandle) -> Result<SearchResult, SearchError> {
         self.0.scroll(handle).await
     }

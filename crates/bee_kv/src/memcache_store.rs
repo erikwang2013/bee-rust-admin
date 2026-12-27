@@ -15,12 +15,12 @@
 //! are unsigned — a decrement floors at 0, where Redis would go negative.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use memcache::{Client, CommandError, MemcacheError};
+use memcache::{Client, MemcacheError};
 
 use crate::{KvError, KvStore};
+use bee_cache::shared::memcache::{create_counter, expiration, normalize};
 
 /// A [`KvStore`] backed by a memcached server.
 #[cfg(feature = "memcached")]
@@ -162,64 +162,9 @@ fn counter_op(amount: i64) -> CounterOp {
     }
 }
 
-/// Make sure `key` holds a counter, creating it at 0 when it is absent.
-///
-/// Neither `increment` nor `decrement` does this on its own: asked for a
-/// missing key, memcached *creates it at 0 and returns 0 without applying the
-/// delta* (the binary protocol's initial-value semantic), while this trait —
-/// like Redis's `INCR` — counts from 0 and then applies the delta. Costs one
-/// extra round trip per increment; reading the reply `0` as "just created"
-/// instead would break the moment the protocol or the initial value changes.
-fn create_counter(client: &Client, key: &str) -> Result<(), MemcacheError> {
-    match client.add(key, "0", 0) {
-        Ok(()) => Ok(()),
-        // Already there — all we wanted. (The text protocol reports this as a
-        // `NOT_STORED` reply the client maps to `Ok(())`; the binary one as
-        // `KeyExists`.)
-        Err(MemcacheError::CommandError(CommandError::KeyExists)) => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-/// `host:port` is what users type; the URL parser needs a scheme.
-fn normalize(addr: &str) -> String {
-    if addr.contains("://") { addr.to_string() } else { format!("memcache://{addr}") }
-}
-
-/// The wire expiration for a TTL, or `None` for "delete the key now".
-///
-/// memcached's `0` means *never expires*, so a non-positive TTL cannot be sent
-/// at all; beyond 30 days the protocol switches meaning and the value is an
-/// absolute unix timestamp instead of an offset. Both forms are `u32`, hence
-/// the saturation.
-fn expiration(seconds: i64) -> Option<u32> {
-    const THIRTY_DAYS: i64 = 60 * 60 * 24 * 30;
-    if seconds <= 0 {
-        return None;
-    }
-    if seconds > THIRTY_DAYS {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let absolute = now.saturating_add(seconds as u64);
-        return Some(absolute.min(u32::MAX as u64) as u32);
-    }
-    Some(seconds as u32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bare_host_port_gets_a_scheme() {
-        assert_eq!(normalize("127.0.0.1:11211"), "memcache://127.0.0.1:11211");
-        assert_eq!(normalize("memcache://host:11211"), "memcache://host:11211");
-    }
-
-    #[test]
-    fn non_positive_ttls_delete() {
-        assert_eq!(expiration(-5), None);
-        assert_eq!(expiration(0), None);
-    }
 
     #[test]
     fn amounts_dispatch_to_increment_or_decrement() {
@@ -228,29 +173,5 @@ mod tests {
         assert_eq!(counter_op(-3), CounterOp::Decrement(3));
         // `-amount` would overflow here; `unsigned_abs` must be used.
         assert_eq!(counter_op(i64::MIN), CounterOp::Decrement(1 << 63));
-    }
-
-    #[test]
-    fn short_ttls_are_offsets() {
-        assert_eq!(expiration(30), Some(30));
-        // Exactly 30 days is still an offset; the protocol switches *above* it.
-        assert_eq!(expiration(60 * 60 * 24 * 30), Some(2_592_000));
-    }
-
-    #[test]
-    fn long_ttls_become_absolute_timestamps() {
-        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        let seconds: i64 = 60 * 60 * 24 * 31;
-        let Some(absolute) = expiration(seconds) else { panic!("expected an expiration") };
-        let absolute = absolute as u64;
-        let seconds = seconds as u64;
-        assert!(absolute >= before + seconds, "{absolute} < {before} + {seconds}");
-        assert!(absolute <= before + seconds + 5, "{absolute}");
-    }
-
-    #[test]
-    fn absurd_ttls_saturate_instead_of_wrapping() {
-        assert_eq!(expiration(i64::MAX), Some(u32::MAX));
-        assert_eq!(expiration(u32::MAX as i64 + 1), Some(u32::MAX));
     }
 }

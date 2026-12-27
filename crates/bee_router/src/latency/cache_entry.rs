@@ -107,6 +107,10 @@ pub(crate) fn response_max_age(headers: &HeaderMap) -> Option<u64> {
 /// Stable, opaque cache key: method, authority, path/query, and the two
 /// representation headers that commonly change a response. Hashing keeps
 /// query strings (which can contain tokens) out of shared cache keys.
+///
+/// The key is 128 bits from two independent FNV-style hashes: a single 64-bit
+/// non-keyed hash can be collided offline, letting one public URL poison
+/// another's cached response.
 pub(crate) fn cache_key(req: &Request<Body>) -> String {
     let method = if req.method().as_str() == "HEAD" { "GET" } else { req.method().as_str() };
     let authority = req
@@ -124,19 +128,23 @@ pub(crate) fn cache_key(req: &Request<Body>) -> String {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
 
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut first = 0xcbf2_9ce4_8422_2325_u64;
+    let mut second = 0x9e37_79b9_7f4a_7c15_u64;
     for field in [method, authority, path, accept, accept_encoding] {
         // Length-prefix each field so concatenation cannot alias.
-        hash = fnv1a(hash, &(field.len() as u64).to_le_bytes());
-        hash = fnv1a(hash, field.as_bytes());
+        let len = (field.len() as u64).to_le_bytes();
+        first = mix(first, &len, 0x0000_0100_0000_01b3);
+        first = mix(first, field.as_bytes(), 0x0000_0100_0000_01b3);
+        second = mix(second, &len, 0xff51_afd7_ed55_8ccd);
+        second = mix(second, field.as_bytes(), 0xff51_afd7_ed55_8ccd);
     }
-    format!("{KEY_PREFIX}{hash:016x}")
+    format!("{KEY_PREFIX}{first:016x}{second:016x}")
 }
 
-fn fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
+fn mix(mut hash: u64, bytes: &[u8], prime: u64) -> u64 {
     for byte in bytes {
         hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        hash = hash.wrapping_mul(prime);
     }
     hash
 }
@@ -313,6 +321,8 @@ mod tests {
         let mut accept = request(Method::GET, "https://example.com/a?x=1");
         accept.headers_mut().insert(ACCEPT, HeaderValue::from_static("application/json"));
         assert_ne!(cache_key(&get), cache_key(&accept));
+        // 128-bit key: prefix plus 32 hex characters.
+        assert_eq!(cache_key(&get).len(), KEY_PREFIX.len() + 32);
     }
 
     #[test]

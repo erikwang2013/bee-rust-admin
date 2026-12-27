@@ -168,3 +168,46 @@ fn to_sql_stays_logical() {
     let qs = QuerySet::<Plain>::new("plain").filter_eq("id", 1).unwrap();
     assert_eq!(qs.to_sql(), "SELECT * FROM plain WHERE id = ?");
 }
+
+#[test]
+fn order_by_accepts_field_and_direction_lists() {
+    let qs = QuerySet::<Plain>::new("plain").order_by("id DESC, name asc");
+    assert_eq!(qs.to_sql(), "SELECT * FROM plain ORDER BY id DESC, name asc");
+}
+
+#[tokio::test]
+async fn order_by_rejects_raw_sql_without_running_a_query() {
+    let db = Mock::default();
+    let qs = QuerySet::<Plain>::new("plain").order_by("id; DROP TABLE plain");
+    let err = qs.all(&db).await.err().unwrap();
+    assert!(matches!(err, OrmError::InvalidField(message) if message.contains("order_by")));
+    assert!(db.calls().is_empty());
+
+    let db = Mock::default();
+    let qs = QuerySet::<Plain>::new("plain").order_by("(SELECT 1)");
+    assert!(matches!(qs.count(&db).await, Err(OrmError::InvalidField(_))));
+    assert!(db.calls().is_empty());
+}
+
+#[tokio::test]
+async fn limit_and_offset_are_bound_parameters() {
+    let db = Mock::default();
+    QuerySet::<Post>::new("posts")
+        .filter_eq("id", 3)
+        .unwrap()
+        .order_by("id DESC")
+        .limit(10)
+        .offset(5)
+        .all(&db)
+        .await
+        .unwrap();
+    let (sql, params) = db.calls().remove(0);
+    assert_eq!(
+        sql,
+        "SELECT * FROM posts WHERE deleted = ? AND id = ? ORDER BY id DESC LIMIT ? OFFSET ?"
+    );
+    assert_eq!(params, vec![Value::Bool(false), Value::Int(3), Value::Int(10), Value::Int(5)]);
+    // The debug rendering keeps the literal numbers.
+    let qs = QuerySet::<Plain>::new("plain").limit(10).offset(5);
+    assert_eq!(qs.to_sql(), "SELECT * FROM plain LIMIT 10 OFFSET 5");
+}

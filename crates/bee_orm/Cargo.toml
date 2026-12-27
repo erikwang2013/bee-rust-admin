@@ -13,7 +13,7 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-bee_orm_macro = { version="1.6.2", path = "../bee_orm_macro" }
+bee_orm_macro = { version="1.7.0", path = "../bee_orm_macro" }
 
 [features]
 sqlite = ["dep:rusqlite", "dep:r2d2", "dep:r2d2_sqlite", "dep:tokio"]
@@ -28,7 +28,7 @@ chrono = ["dep:chrono", "tokio-postgres?/with-chrono-0_4", "mysql_async?/chrono"
 rust_decimal = ["dep:rust_decimal"]
 
 [dependencies.rusqlite]
-version = "0.32"
+version = "0.43"
 optional = true
 features = ["bundled"]
 
@@ -37,7 +37,7 @@ version = "0.8"
 optional = true
 
 [dependencies.r2d2_sqlite]
-version = "0.25"
+version = "0.38"
 optional = true
 
 [dependencies.tokio]

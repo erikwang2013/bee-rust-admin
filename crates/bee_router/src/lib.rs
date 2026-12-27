@@ -46,13 +46,15 @@ impl Context {
     ///   `handle` and before `finish`.
     ///
     /// # Session lifecycle
-    /// A session is restored from the `bee_session` cookie when present; a
-    /// missing, stale or invalid cookie keeps the fresh session created for
-    /// [`Context::new`]. When the pipeline completes without abort, the
-    /// session is saved and a `Set-Cookie` header is written if it was
-    /// restored from a cookie (rolling TTL refresh) or holds data written by
-    /// the controller. The session is managed by `dispatch`; read and write
-    /// it through [`Context::session`] / [`Context::session_mut`].
+    /// A session is restored from the `bee_session` cookie when present and
+    /// still in the cache; a missing, stale or invalid cookie keeps the fresh
+    /// session created for [`Context::new`]. When the pipeline completes
+    /// without abort, the session is saved and a `Set-Cookie` header is
+    /// written if it was restored (rolling TTL refresh) or holds data written
+    /// by the controller. A stale cookie with an untouched session persists
+    /// nothing, so random cookie values cannot create cache entries. The
+    /// session is managed by `dispatch`; read and write it through
+    /// [`Context::session`] / [`Context::session_mut`].
     pub async fn dispatch(
         &mut self,
         cache: Arc<dyn Cache>,
@@ -60,7 +62,7 @@ impl Context {
         filters: &[&dyn Filter],
         controller: &dyn Controller,
     ) -> Result<(), RouterError> {
-        let had_cookie = self.restore_session(cache, ttl).await?;
+        let restored = self.restore_session(cache, ttl).await?;
 
         for filter in filters {
             filter.before(self)?;
@@ -91,21 +93,28 @@ impl Context {
         // session was restored from a cookie (rolling TTL) or carries data;
         // untouched sessions on cookie-less requests are skipped to avoid
         // cache churn and a Set-Cookie on every visit.
-        if had_cookie || !self.session().is_empty() {
+        if restored || !self.session().is_empty() {
             self.session_mut()
                 .save()
                 .await
                 .map_err(|e| RouterError::Internal(format!("session save failed: {e}")))?;
             let id = self.session().id().to_string();
-            let cookie = format!("{SESSION_COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax");
+            let options = &self.cookie_options;
+            let secure = if options.secure { "; Secure" } else { "" };
+            let cookie = format!(
+                "{SESSION_COOKIE}={id}; Path={}; HttpOnly; SameSite={}{secure}",
+                options.path,
+                options.same_site.as_str(),
+            );
             self.set_header("Set-Cookie", &cookie)?;
         }
         Ok(())
     }
 
     /// Restore the session from the `bee_session` cookie, keeping the fresh
-    /// session when the cookie is absent or stale. Returns whether the cookie
-    /// was present, so the persist step knows a cookie must be issued.
+    /// session when the cookie is absent or stale. Returns whether an existing
+    /// session was restored; a stale cookie counts as absent (no session to
+    /// refresh and nothing to persist unless the controller writes data).
     ///
     /// Only a missing/stale cookie falls back to a fresh session; real
     /// failures (cache backend down, corrupt payload) propagate instead of
@@ -123,9 +132,7 @@ impl Context {
                 *self.session_mut() = session;
                 Ok(true)
             }
-            // Stale or invalid cookie: keep the fresh session; the persist
-            // step re-issues a cookie with a new id.
-            Err(SessionError::CacheError(CacheError::NotFound)) => Ok(true),
+            Err(SessionError::CacheError(CacheError::NotFound)) => Ok(false),
             Err(e) => Err(RouterError::Internal(format!("session restore failed: {e}"))),
         }
     }
@@ -140,10 +147,10 @@ fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     })
 }
 
-pub use context::Context;
+pub use context::{Context, CookieOptions, SameSite};
 pub use filter::Filter;
 pub use latency::{LatencyConfig, LatencySnapshot, LatencyStats};
-pub use router::Router;
+pub use router::{ContextConfig, Router};
 
 #[cfg(test)]
 mod tests {
@@ -351,16 +358,89 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_cookie_gets_fresh_session_and_new_cookie() {
+    async fn stale_cookie_gets_fresh_session_without_persisting_an_empty_one() {
         let cache: Arc<dyn Cache> = Arc::new(MemoryCache::new());
         let request = Request::builder()
             .header("cookie", format!("{SESSION_COOKIE}=nonexistent-id"))
             .body(Body::empty())
             .unwrap();
-        let mut ctx = make_context(request);
+        let templates =
+            Arc::new(TemplateEngine::new(Path::new("tests/fixtures/templates")).unwrap());
+        let mut ctx = Context::new(
+            request,
+            Session::new(cache.clone(), Duration::from_secs(3600)),
+            templates,
+        );
         ctx.dispatch(cache.clone(), Duration::from_secs(3600), &[], &NoopController).await.unwrap();
-        assert_ne!(ctx.session().id(), "nonexistent-id");
-        assert!(ctx.into_response().headers().contains_key("set-cookie"));
+        let id = ctx.session().id().to_string();
+        assert_ne!(id, "nonexistent-id");
+        let response = ctx.into_response();
+        assert!(response.headers().get("set-cookie").is_none());
+        // Nothing was written under the fresh id (or the stale cookie's id).
+        assert!(cache.get(&id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_cookie_with_written_data_persists_and_reissues_a_cookie() {
+        let cache: Arc<dyn Cache> = Arc::new(MemoryCache::new());
+        let request = Request::builder()
+            .header("cookie", format!("{SESSION_COOKIE}=nonexistent-id"))
+            .body(Body::empty())
+            .unwrap();
+        let templates =
+            Arc::new(TemplateEngine::new(Path::new("tests/fixtures/templates")).unwrap());
+        let mut ctx = Context::new(
+            request,
+            Session::new(cache.clone(), Duration::from_secs(3600)),
+            templates,
+        );
+        struct WriteUser;
+        #[async_trait]
+        impl Controller for WriteUser {
+            async fn handle(&self, ctx: &mut Context) -> Result<(), RouterError> {
+                ctx.session_mut().set("user", &"bob").unwrap();
+                Ok(())
+            }
+        }
+        ctx.dispatch(cache.clone(), Duration::from_secs(3600), &[], &WriteUser).await.unwrap();
+        let id = ctx.session().id().to_string();
+        let response = ctx.into_response();
+        let cookie = response.headers().get("set-cookie").unwrap().to_str().unwrap();
+        assert!(cookie.starts_with(&format!("{SESSION_COOKIE}={id};")));
+        let loaded = Session::load(cache, &id, Duration::from_secs(3600)).await.unwrap();
+        let user: Option<String> = loaded.get("user").unwrap();
+        assert_eq!(user, Some("bob".to_string()));
+    }
+
+    #[tokio::test]
+    async fn cookie_options_control_the_set_cookie_attributes() {
+        let cache: Arc<dyn Cache> = Arc::new(MemoryCache::new());
+        let templates =
+            Arc::new(TemplateEngine::new(Path::new("tests/fixtures/templates")).unwrap());
+        let mut ctx = Context::new(
+            Request::builder().body(Body::empty()).unwrap(),
+            Session::new(cache.clone(), Duration::from_secs(3600)),
+            templates,
+        )
+        .with_cookie_options(CookieOptions {
+            path: "/app".into(),
+            same_site: SameSite::Strict,
+            secure: true,
+        });
+        ctx.dispatch(cache, Duration::from_secs(3600), &[], &WriteUserController).await.unwrap();
+        let response = ctx.into_response();
+        let cookie = response.headers().get("set-cookie").unwrap().to_str().unwrap();
+        assert!(cookie.contains("; Path=/app; HttpOnly; SameSite=Strict; Secure"), "{cookie}");
+    }
+
+    struct WriteUserController;
+
+    #[async_trait]
+    impl Controller for WriteUserController {
+        async fn handle(&self, ctx: &mut Context) -> Result<(), RouterError> {
+            ctx.session_mut().set("user", &"bob").unwrap();
+            Ok(())
+        }
     }
 
     #[test]

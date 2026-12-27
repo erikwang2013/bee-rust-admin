@@ -9,6 +9,14 @@ pub use error::ConfigError;
 
 pub use bee_config_macro::Config;
 
+/// Implementation details re-exported for the `#[derive(Config)]` generated
+/// code so a crate depending only on `bee_config` (or the `bee_rust` meta
+/// crate) does not need its own `serde_json` dependency.
+#[doc(hidden)]
+pub mod __private {
+    pub use serde_json;
+}
+
 pub trait ConfigSource: Sized {
     fn load<P: AsRef<Path>>(path: P) -> Result<Self, ConfigError>;
     /// Re-reads the file the config was loaded from and replaces `self` with

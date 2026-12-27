@@ -2,44 +2,11 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use deadpool_redis::{Runtime, Timeouts};
 
 use crate::{KvError, KvStore};
 
-/// Default upper bound on one command's round trip, so a server that accepts
-/// TCP but never replies surfaces as an error instead of hanging the caller.
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Construction options for [`RedisStore`].
-#[cfg(feature = "redis")]
-#[derive(Debug, Clone, Copy)]
-pub struct RedisOptions {
-    /// Maximum pooled connections. Values below 1 are clamped to 1.
-    pub max_size: usize,
-    /// Upper bound on one command's round trip.
-    pub response_timeout: Duration,
-}
-
-#[cfg(feature = "redis")]
-impl Default for RedisOptions {
-    fn default() -> Self {
-        Self { max_size: 16, response_timeout: RESPONSE_TIMEOUT }
-    }
-}
-
-/// A snapshot of a [`RedisStore`] connection pool.
-///
-/// Counts are copied from `deadpool_redis::Status`; they are not a consistent
-/// view under load.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RedisPoolStatus {
-    /// Maximum pooled connections.
-    pub max_size: usize,
-    /// Connections currently open.
-    pub size: usize,
-    /// Idle connections ready to be handed out.
-    pub available: usize,
-}
+pub use bee_cache::shared::redis::RedisOptions;
+pub use bee_cache::shared::redis::RedisPoolStatus;
 
 /// A [`KvStore`] backed by a pool of Redis connections.
 ///
@@ -85,7 +52,10 @@ impl RedisStore {
     ///
     /// Connects eagerly, like [`RedisStore::new`].
     pub async fn with_options(addr: &str, options: RedisOptions) -> Result<Self, KvError> {
-        let pool = connect_pool(addr, options.max_size, options.response_timeout).await?;
+        let pool =
+            bee_cache::shared::redis::build_pool(addr, options.max_size, options.response_timeout)
+                .await
+                .map_err(KvError::ConnectionError)?;
         Ok(Self { pool, response_timeout: options.response_timeout })
     }
 
@@ -116,7 +86,7 @@ impl RedisStore {
 
 /// Copy the `deadpool` counters into the crate's own snapshot type.
 pub(crate) fn to_pool_status(status: deadpool_redis::Status) -> RedisPoolStatus {
-    RedisPoolStatus { max_size: status.max_size, size: status.size, available: status.available }
+    bee_cache::shared::redis::pool_status(status)
 }
 
 /// Check out a pooled connection, bounding every reply at `response_timeout`.
@@ -127,31 +97,6 @@ pub(crate) async fn checkout_pool(
     let mut conn = pool.get().await.map_err(conn_err)?;
     conn.set_response_timeout(response_timeout);
     Ok(conn)
-}
-
-/// Build a pool for `addr` and prove it serves a command, so a bad address
-/// fails here rather than on the first store operation.
-pub(crate) async fn connect_pool(
-    addr: &str,
-    max_size: usize,
-    response_timeout: Duration,
-) -> Result<deadpool_redis::Pool, KvError> {
-    let pool = deadpool_redis::Config::from_url(addr)
-        .builder()
-        .map_err(conn_err)?
-        .max_size(max_size.max(1))
-        .timeouts(Timeouts {
-            wait: Some(Duration::from_secs(30)),
-            create: Some(Duration::from_secs(5)),
-            recycle: Some(Duration::from_secs(5)),
-        })
-        .runtime(Runtime::Tokio1)
-        .build()
-        .map_err(conn_err)?;
-    let mut conn = pool.get().await.map_err(conn_err)?;
-    conn.set_response_timeout(response_timeout);
-    redis::cmd("PING").query_async::<String>(&mut conn).await.map_err(conn_err)?;
-    Ok(pool)
 }
 
 #[cfg(feature = "redis")]
@@ -252,28 +197,5 @@ mod tests {
     fn packed_command_contains_key() {
         let cmd = packed(&incr_cmd("page/1", 1));
         assert!(cmd.contains("$6\r\npage/1\r\n"), "{cmd}");
-    }
-
-    #[test]
-    fn default_options_are_sixteen_connections_and_thirty_seconds() {
-        let options = RedisOptions::default();
-        assert_eq!(options.max_size, 16);
-        assert_eq!(options.response_timeout, RESPONSE_TIMEOUT);
-    }
-
-    #[test]
-    fn pool_status_reports_the_configured_size_before_any_connection() {
-        let pool = deadpool_redis::Config::from_url("redis://127.0.0.1:1")
-            .builder()
-            .unwrap()
-            .max_size(3)
-            .runtime(Runtime::Tokio1)
-            .build()
-            .unwrap();
-        let store = RedisStore { pool, response_timeout: Duration::from_secs(1) };
-        let status = store.pool_status();
-        assert_eq!(status.max_size, 3);
-        assert_eq!(status.size, 0);
-        assert_eq!(status.available, 0);
     }
 }

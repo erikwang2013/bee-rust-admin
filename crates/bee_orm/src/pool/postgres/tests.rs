@@ -72,12 +72,15 @@ fn json_on_text_is_an_error() {
 fn json_string_cells_are_reserialized_for_the_text_form() {
     // `jsonb` hands a JSON string back as a Rust string; the cell carries the
     // serialized form so it matches sqlite TEXT / mysql bytes.
-    assert_eq!(json_pass(Ok(Some(Json::String("hi".into())))), Json::String("\"hi\"".into()));
-    assert_eq!(json_pass(Ok(Some(Json::from(1)))), Json::from(1));
-    assert_eq!(json_pass(Ok(None)), Json::Null);
+    assert_eq!(
+        json_pass(Ok(Some(Json::String("hi".into())))).unwrap(),
+        Json::String("\"hi\"".into())
+    );
+    assert_eq!(json_pass(Ok(Some(Json::from(1)))).unwrap(), Json::from(1));
+    assert_eq!(json_pass(Ok(None)).unwrap(), Json::Null);
     // A stored `null` document is not SQL NULL: it keeps the text form so
     // `Option<serde_json::Value>` can tell `Some(null)` from `None`.
-    assert_eq!(json_pass(Ok(Some(Json::Null))), Json::String("null".into()));
+    assert_eq!(json_pass(Ok(Some(Json::Null))).unwrap(), Json::String("null".into()));
 }
 
 #[test]

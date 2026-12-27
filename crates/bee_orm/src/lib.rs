@@ -21,7 +21,7 @@ mod tests;
 pub use bee_orm_macro::Model;
 pub use db::{Db, TimedDb};
 pub use migrate::MigrateOptions;
-pub use model::{ColumnDef, DefaultValue, Dialect, M2mDef, Model, Reference, SqlType};
+pub use model::{ColumnDef, DefaultValue, Dialect, IndexDef, M2mDef, Model, Reference, SqlType};
 pub use pool::{PoolStatus, Row};
 pub use queryset::QuerySet;
 pub use shard::{HashRouter, ShardHandle, ShardRouter, ShardedPools};

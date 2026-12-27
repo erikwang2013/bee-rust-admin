@@ -38,9 +38,18 @@ impl TimeSeriesDB for QuestDB {
         let Some(first) = points.first() else {
             return Ok(());
         };
-        // ponytail: multi-row VALUES requires a uniform column layout across
-        // the batch; mixed schemas would misalign rows.
+        // Multi-row VALUES needs one uniform column layout across the batch;
+        // a mixed batch is rejected rather than silently dropping fields.
         let cols = point_columns(first);
+        for point in &points[1..] {
+            if point.measurement != first.measurement || point_columns(point) != cols {
+                return Err(TsdbError::WriteError(format!(
+                    "questdb write_batch: every point must share measurement `{}` and columns ({})",
+                    first.measurement,
+                    cols.join(", ")
+                )));
+            }
+        }
         let mut sql = format!("INSERT INTO {} ({}) VALUES ", first.measurement, cols.join(", "));
         for (i, p) in points.iter().enumerate() {
             if i > 0 {
@@ -99,6 +108,11 @@ fn point_values(point: &Point, cols: &[String]) -> Result<String, TsdbError> {
             vals.push(format!("'{}'", v.replace('\'', "''")));
         } else if let Some(v) = point.fields.get(c) {
             vals.push(field_value(v)?);
+        } else {
+            return Err(TsdbError::WriteError(format!(
+                "questdb: point `{}` has no value for column `{c}`",
+                point.measurement
+            )));
         }
     }
     Ok(vals.join(", "))
@@ -300,6 +314,21 @@ mod tests {
         .await;
         let db = QuestDB::new(base);
         db.write_batch(vec![make_point(1), make_point(2)]).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn write_batch_rejects_mixed_schemas_instead_of_dropping_fields() {
+        // Unreachable address: the validation must reject before any request.
+        let db = QuestDB::new("http://127.0.0.1:1");
+        let mut extra_field = make_point(2);
+        extra_field.fields.insert("extra".into(), serde_json::json!(1.0));
+        let err = db.write_batch(vec![make_point(1), extra_field]).await.unwrap_err();
+        assert!(matches!(err, TsdbError::WriteError(_)), "{err:?}");
+
+        let mut other_measurement = make_point(2);
+        other_measurement.measurement = "mem".into();
+        let err = db.write_batch(vec![make_point(1), other_measurement]).await.unwrap_err();
+        assert!(matches!(err, TsdbError::WriteError(_)), "{err:?}");
     }
 
     #[tokio::test]

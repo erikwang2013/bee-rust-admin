@@ -429,11 +429,11 @@ struct PgNum {
 
 /// §59#3 (pg, native): an in-range `Decimal` round-trips numerically equal and
 /// keeps its scale text (`numeric` has no typmod); a value past the 96-bit
-/// mantissa ceiling fails `FromSql` and reads as the documented `Json::Null`
-/// cell — no decode-time error on the pg side (that asymmetry is mysql's).
+/// mantissa ceiling fails `FromSql`, and a failed decode is an error — never
+/// silently `Json::Null` (that asymmetry was mysql's old behavior).
 #[cfg(feature = "rust_decimal")]
 #[tokio::test]
-async fn numeric_round_trips_and_the_precision_ceiling_is_a_null_cell() -> Result<(), OrmError> {
+async fn numeric_round_trips_and_the_precision_ceiling_errors() -> Result<(), OrmError> {
     use rust_decimal::Decimal;
 
     let Some(dsn) = common::dsn("BEE_ORM_PG_DSN") else { return Ok(()) };
@@ -450,9 +450,27 @@ async fn numeric_round_trips_and_the_precision_ceiling_is_a_null_cell() -> Resul
 
     // 30 nines: one significant digit past the 96-bit mantissa (<= 29 digits).
     pool.execute("INSERT INTO it_pg_nums (n) VALUES (999999999999999999999999999999)", &[]).await?;
-    let rows = pool.query("SELECT n FROM it_pg_nums ORDER BY id", &[]).await?;
-    assert_eq!(rows[0]["n"], json!("1.50"));
-    assert_eq!(rows[1]["n"], json!(null), "beyond the ceiling the cell is Json::Null");
-    assert!(bee_orm::decode::<Decimal>(&rows[1], "n").is_err(), "…and decoding it errors");
+    let err = pool.query("SELECT n FROM it_pg_nums ORDER BY id", &[]).await.unwrap_err();
+    assert!(matches!(&err, OrmError::QueryError(_)), "unexpected error: {err:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_column_types_error_instead_of_reading_null() -> Result<(), OrmError> {
+    let Some(dsn) = common::dsn("BEE_ORM_PG_DSN") else { return Ok(()) };
+    let pool = Pool::connect(&dsn, 4)?;
+
+    let err = pool
+        .query("SELECT '00000000-0000-0000-0000-000000000000'::uuid AS id", &[])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, OrmError::QueryError(message) if message.contains("unsupported column type")),
+        "unexpected error: {err:?}"
+    );
+
+    // SQL NULL in a supported column still reads as null.
+    let rows = pool.query("SELECT NULL::text AS t", &[]).await?;
+    assert!(rows[0]["t"].is_null());
     Ok(())
 }

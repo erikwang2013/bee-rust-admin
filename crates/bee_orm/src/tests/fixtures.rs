@@ -6,8 +6,8 @@
 use async_trait::async_trait;
 
 use crate::{
-    ColumnDef, Db, DefaultValue, Dialect, M2mDef, Model, OrmError, Reference, Result, Row, SqlType,
-    Value,
+    ColumnDef, Db, DefaultValue, Dialect, IndexDef, M2mDef, Model, OrmError, Reference, Result,
+    Row, SqlType, Value,
 };
 
 pub(crate) type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<Value>)>>>;
@@ -485,5 +485,67 @@ impl Model for Setting {
                 references: None,
             },
         ]
+    }
+}
+
+/// Index metadata fixture: one unique (`code`) and one plain (`email`) index.
+pub(crate) struct Indexed {
+    pub(crate) id: i64,
+    pub(crate) code: String,
+    pub(crate) email: String,
+}
+
+impl Model for Indexed {
+    fn table_name() -> &'static str {
+        "indexed_items"
+    }
+    fn pk_column() -> &'static str {
+        "id"
+    }
+    fn from_row(_row: &Row) -> Result<Self> {
+        Err(OrmError::QueryError("unused in these tests".into()))
+    }
+    fn insert_values(&self) -> Vec<(&'static str, Value)> {
+        vec![("code", Value::Text(self.code.clone())), ("email", Value::Text(self.email.clone()))]
+    }
+    fn pk_value(&self) -> Value {
+        Value::Int(self.id)
+    }
+    fn update_values(&self) -> Vec<(&'static str, Value)> {
+        vec![]
+    }
+    fn columns() -> &'static [ColumnDef] {
+        &[
+            ColumnDef {
+                name: "id",
+                sql: SqlType::BigInt,
+                nullable: false,
+                primary_key: true,
+                auto_increment: true,
+                default: None,
+                references: None,
+            },
+            ColumnDef {
+                name: "code",
+                sql: SqlType::Text,
+                nullable: false,
+                primary_key: false,
+                auto_increment: false,
+                default: None,
+                references: None,
+            },
+            ColumnDef {
+                name: "email",
+                sql: SqlType::Text,
+                nullable: false,
+                primary_key: false,
+                auto_increment: false,
+                default: None,
+                references: None,
+            },
+        ]
+    }
+    fn indexes() -> &'static [IndexDef] {
+        &[IndexDef { column: "code", unique: true }, IndexDef { column: "email", unique: false }]
     }
 }

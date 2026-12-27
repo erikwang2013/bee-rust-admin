@@ -93,6 +93,12 @@ pub struct SearchResult {
 
     /// Aggregation results, if any were requested.
     pub aggregations: Option<Aggregations>,
+
+    /// Scroll cursor id when the search asked for one ([`SearchEngine::search_scroll`])
+    /// or a `scroll` call returned the next cursor; pass it to
+    /// [`SearchEngine::scroll`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_id: Option<String>,
 }
 
 /// A single search hit.
@@ -174,7 +180,21 @@ pub trait SearchEngine: Send + Sync {
     /// Execute a search `query` against `index`.
     async fn search(&self, index: &str, query: SearchQuery) -> Result<SearchResult, SearchError>;
 
-    /// Open a scroll handle for iterating through results.
+    /// Like [`search`](Self::search), but asks the engine to keep a scroll
+    /// cursor alive for `keep_alive` (e.g. `"1m"`). The returned
+    /// [`SearchResult::scroll_id`] is passed to [`scroll`](Self::scroll) to
+    /// fetch the next page. Backends without scroll cursors return an error.
+    async fn search_scroll(
+        &self,
+        _index: &str,
+        _query: SearchQuery,
+        _keep_alive: &str,
+    ) -> Result<SearchResult, SearchError> {
+        Err(SearchError::QueryError("search_scroll is not supported by this backend".into()))
+    }
+
+    /// Fetch the next page for a scroll cursor obtained from
+    /// [`search_scroll`](Self::search_scroll) or a previous `scroll` call.
     async fn scroll(&self, handle: ScrollHandle) -> Result<SearchResult, SearchError>;
 
     /// Run aggregation queries against `index`.
@@ -282,11 +302,11 @@ mod tests {
                 })
                 .unwrap_or_default();
             let total = hits.len() as u64;
-            Ok(SearchResult { total, hits, aggregations: None })
+            Ok(SearchResult { total, hits, aggregations: None, scroll_id: None })
         }
 
         async fn scroll(&self, _handle: ScrollHandle) -> Result<SearchResult, SearchError> {
-            Ok(SearchResult { total: 0, hits: Vec::new(), aggregations: None })
+            Ok(SearchResult { total: 0, hits: Vec::new(), aggregations: None, scroll_id: None })
         }
 
         async fn aggregate(

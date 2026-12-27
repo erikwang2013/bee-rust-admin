@@ -16,16 +16,16 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt"] }
 
 [features]
-redis = ["dep:redis", "dep:deadpool-redis"]
+redis = ["dep:redis", "dep:deadpool-redis", "dep:bee_cache", "bee_cache/redis"]
 # `tokio-rustls-comp` is the Tokio TLS adapter; bare `tls-rustls` has neither
 # an async runtime nor a connector.
 redis-tls = ["redis", "redis/tokio-rustls-comp"]
 # `deadpool-redis` 0.23 no longer needs `serde` to compile its sentinel
 # module; the passthrough is retained only because the workspace lockfile
 # was resolved with it. Drop it together with the next `Cargo.lock` refresh.
-redis-sentinel = ["redis", "deadpool-redis/sentinel", "deadpool-redis/serde"]
-redis-cluster = ["redis", "deadpool-redis/cluster"]
-memcached = ["dep:memcache"]
+redis-sentinel = ["redis", "deadpool-redis/sentinel", "deadpool-redis/serde", "bee_cache/redis-sentinel"]
+redis-cluster = ["redis", "deadpool-redis/cluster", "bee_cache/redis-cluster"]
+memcached = ["dep:memcache", "dep:bee_cache", "bee_cache/memcache"]
 
 [dependencies.redis]
 version = "1.6"
@@ -34,6 +34,13 @@ features = ["tokio-comp", "aio"]
 
 [dependencies.deadpool-redis]
 version = "0.23"
+optional = true
+
+# The Redis / Memcache connection plumbing is shared with `bee_cache`'s
+# hidden `shared` module.
+[dependencies.bee_cache]
+version = "1.7.0"
+path = "../bee_cache"
 optional = true
 
 [dependencies.memcache]

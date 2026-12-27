@@ -218,3 +218,104 @@ mod security_http {
         assert_eq!(body_string(res).await, "ok");
     }
 }
+
+mod controller_pipeline {
+    use super::*;
+    use async_trait::async_trait;
+    use bee_cache::{Cache, MemoryCache};
+    use bee_router::context::RouterError;
+    use bee_router::{Context, ContextConfig, Controller, Filter};
+    use bee_template::TemplateEngine;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// A controller that writes a session value and echoes it back as JSON.
+    struct LoginController;
+
+    #[async_trait]
+    impl Controller for LoginController {
+        async fn handle(&self, ctx: &mut Context) -> Result<(), RouterError> {
+            ctx.session_mut().set("user", &"alice").unwrap();
+            ctx.json(&serde_json::json!({"ok": true}))
+        }
+    }
+
+    /// Replays the session value the controller writes on the next request.
+    struct MeController;
+
+    #[async_trait]
+    impl Controller for MeController {
+        async fn handle(&self, ctx: &mut Context) -> Result<(), RouterError> {
+            let user: Option<String> = ctx.session().get("user").unwrap();
+            ctx.json(&serde_json::json!({"user": user}))
+        }
+    }
+
+    fn app(cache: Arc<dyn Cache>, filter: Option<Arc<dyn Filter>>) -> axum::Router {
+        let templates =
+            Arc::new(TemplateEngine::new(Path::new("tests/fixtures/templates")).unwrap());
+        let mut config = ContextConfig::new(cache, templates).ttl(Duration::from_secs(3600));
+        if let Some(filter) = filter {
+            config = config.filter_arc(filter);
+        }
+        bee_router::Router::new()
+            .context(config)
+            .ns("/api", |ns| {
+                ns.controller("/login", LoginController).controller("/me", MeController)
+            })
+            .build()
+    }
+
+    async fn post(app: &axum::Router, uri: &str, cookie: Option<&str>) -> Response {
+        let mut builder = Request::builder().method("POST").uri(uri);
+        if let Some(cookie) = cookie {
+            builder = builder.header("cookie", cookie);
+        }
+        app.clone().oneshot(builder.body(Body::empty()).unwrap()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn controller_runs_pipeline_and_session_roundtrips() {
+        let cache: Arc<dyn Cache> = Arc::new(MemoryCache::new());
+        let app = app(Arc::clone(&cache), None);
+
+        let res = post(&app, "/api/login", None).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let cookie = res.headers().get("set-cookie").unwrap().to_str().unwrap().to_string();
+        assert!(cookie.starts_with("bee_session="), "{cookie}");
+        assert!(cookie.contains("HttpOnly; SameSite=Lax"), "{cookie}");
+        let body = body_string(res).await;
+        assert!(body.contains("\"ok\":true"), "body: {body}");
+
+        let sid = cookie.split(';').next().unwrap();
+        let res = post(&app, "/api/me", Some(sid)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_string(res).await;
+        assert!(body.contains("\"user\":\"alice\""), "body: {body}");
+    }
+
+    struct AbortFilter(Arc<AtomicBool>);
+
+    impl Filter for AbortFilter {
+        fn before(&self, ctx: &mut Context) -> Result<(), RouterError> {
+            self.0.store(true, Ordering::SeqCst);
+            ctx.abort(StatusCode::FORBIDDEN, "blocked");
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn configured_filter_can_abort_before_the_controller() {
+        let cache: Arc<dyn Cache> = Arc::new(MemoryCache::new());
+        let hit = Arc::new(AtomicBool::new(false));
+        let filter: Arc<dyn Filter> = Arc::new(AbortFilter(Arc::clone(&hit)));
+        let app = app(cache, Some(filter));
+
+        let res = post(&app, "/api/login", None).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert!(hit.load(Ordering::SeqCst));
+        assert_eq!(body_string(res).await, "blocked");
+    }
+}

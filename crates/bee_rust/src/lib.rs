@@ -35,7 +35,8 @@ pub mod prelude {
     pub use bee_router::SecurityFilter;
     #[cfg(feature = "router")]
     pub use bee_router::{
-        Context, Controller, Filter, LatencyConfig, LatencySnapshot, LatencyStats, Router,
+        Context, ContextConfig, Controller, CookieOptions, Filter, LatencyConfig, LatencySnapshot,
+        LatencyStats, Router, SameSite,
     };
     #[cfg(feature = "session")]
     pub use bee_session::Session;

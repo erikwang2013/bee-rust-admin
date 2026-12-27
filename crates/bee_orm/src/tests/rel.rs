@@ -96,8 +96,8 @@ async fn belongs_to_reads_the_pk_under_the_soft_filter() {
     assert_eq!(parent.map(|author| author.id), Some(5));
 
     let (sql, params) = db.calls().remove(0);
-    assert_eq!(sql, "SELECT * FROM authors WHERE deleted = ? AND id = ? LIMIT 1");
-    assert_eq!(params, vec![Value::Bool(false), Value::Int(5)]);
+    assert_eq!(sql, "SELECT * FROM authors WHERE deleted = ? AND id = ? LIMIT ?");
+    assert_eq!(params, vec![Value::Bool(false), Value::Int(5), Value::Int(1)]);
 }
 
 #[test]
