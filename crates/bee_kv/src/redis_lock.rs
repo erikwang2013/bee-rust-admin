@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::KvError;
-use crate::redis_store::{RedisOptions, checkout_pool, connect_pool, op_err};
+use crate::redis_store::{RedisOptions, checkout_pool, op_err};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -47,7 +47,10 @@ impl RedisLock {
     ///
     /// Connects eagerly, like [`RedisLock::connect`].
     pub async fn with_options(addr: &str, options: RedisOptions) -> Result<Self, KvError> {
-        let pool = connect_pool(addr, options.max_size, options.response_timeout).await?;
+        let pool =
+            bee_cache::shared::redis::build_pool(addr, options.max_size, options.response_timeout)
+                .await
+                .map_err(KvError::ConnectionError)?;
         Ok(Self { pool, response_timeout: options.response_timeout })
     }
 

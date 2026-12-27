@@ -3,6 +3,8 @@ export const shell = {
   // ---- Layout / top bar ----
   'layout.app_name': 'BRA Admin',
   'layout.logout': 'Sign out',
+  'layout.user_menu': 'User menu',
+  'layout.menu_toggle': 'Toggle navigation',
   'layout.theme_toggle': 'Toggle dark mode',
   'layout.lang_toggle': 'Switch language',
   'layout.lang_zh': '简体中文',

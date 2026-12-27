@@ -110,6 +110,7 @@ pub async fn item_create(
     check_label(&body.label)?;
     check_value(&body.value)?;
     check_len("remark", &body.remark, 255)?;
+    let _config = crate::config_lock::lock().await;
     let type_code = body.type_code.trim();
     if !type_exists(&state, type_code).await? {
         return Err(ApiError::BadRequest("字典类型不存在".into()));

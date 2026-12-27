@@ -68,6 +68,8 @@ use expand::expand;
 /// | `auto_now` | Same, refreshed on insert and update. |
 /// | `soft_delete` | Soft-delete flag column, stored as a `bool`: rows whose flag is NULL stay invisible to default queries. At most one per model, never on the primary key. |
 /// | `shard_key` | The field `Model::shard_key` returns, for `ShardedPools` routing. At most one per model; the type must implement `Into<Value>` (`Option<T>::None` maps to `Value::Null` and is treated as no key), and the field cannot be `ignore`d or database-assigned (`auto` / `auto_now_add` / `auto_now`). |
+/// | `index` | Secondary index on the column: `Model::indexes()` records it and `migrate` creates `{table}_{column}_idx`. |
+/// | `unique` | Unique index on the column (implies an index): `migrate` creates `{table}_{column}_uniq`. |
 /// | `sql_type = "…"` | Raw SQL type for `columns()`, bypassing the type spelling table; required for spellings without a mapping and for a non-integer `auto` primary key. |
 /// | `fk = Target` | Foreign key: `columns()` records `Target`'s table and primary-key column, and `Target` must derive `Model`. |
 #[proc_macro_derive(Model, attributes(bee))]

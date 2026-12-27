@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { downloadCsv } from './download';
+import { DownloadError, downloadCsv } from './download';
 
 // 这里只测 downloadCsv 自己的判断，axios/antd 那一层整体替掉
 const { blob } = vi.hoisted(() => ({ blob: vi.fn() }));
@@ -31,7 +31,9 @@ describe('downloadCsv', () => {
       }),
     });
 
-    await expect(downloadCsv('/export/admins', undefined, 'admins')).rejects.toThrow('没有导出权限');
+    const err = await downloadCsv('/export/admins', undefined, 'admins').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DownloadError);
+    expect((err as Error).message).toBe('没有导出权限');
     expect(createObjectURL).not.toHaveBeenCalled();
     expect(anchor.click).not.toHaveBeenCalled();
   });
@@ -40,6 +42,15 @@ describe('downloadCsv', () => {
     blob.mockResolvedValue({ data: new Blob(['{"code":500}'], { type: 'application/json' }) });
 
     await expect(downloadCsv('/export/admins', undefined, 'admins')).rejects.toThrow('导出失败');
+    expect(anchor.click).not.toHaveBeenCalled();
+  });
+
+  it('JSON 信封本身是坏 JSON 也抛 DownloadError 并用默认文案', async () => {
+    blob.mockResolvedValue({ data: new Blob(['not-json'], { type: 'application/json' }) });
+
+    const err = await downloadCsv('/export/admins', undefined, 'admins').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DownloadError);
+    expect((err as Error).message).toBe('导出失败');
     expect(anchor.click).not.toHaveBeenCalled();
   });
 

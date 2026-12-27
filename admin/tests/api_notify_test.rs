@@ -141,7 +141,7 @@ async fn notify_webhook_events_and_smtp_test_mail() {
     let (st, v) = publish(&c, &base, &token, "通知渠道验收公告", 1).await;
     assert_eq!(st, 200, "发公告: {v}");
     wait_until("webhook 首投", || hook.count() >= 1).await;
-    settle().await;
+    settle(&base).await;
     assert_eq!(hook.count(), 1, "一条公告一个事件，不多不少: {:?}", hook.bodies());
     let ev = &hook.bodies()[0];
     assert_eq!(ev["event"], "notice.published", "事件名: {ev}");
@@ -152,7 +152,7 @@ async fn notify_webhook_events_and_smtp_test_mail() {
     // 草稿不发（只有「发布」才是事件）
     let (st, _) = publish(&c, &base, &token, "草稿不该发", 0).await;
     assert_eq!(st, 200);
-    settle().await;
+    settle(&base).await;
     assert_eq!(hook.count(), 1, "草稿不发事件: {:?}", hook.bodies());
 
     // ── 5. 关掉渠道 → 不发（负控：不是「凡是写公告都打」）─────────
@@ -162,7 +162,7 @@ async fn notify_webhook_events_and_smtp_test_mail() {
     assert_eq!(st, 200, "{v}");
     let (st, _) = publish(&c, &base, &token, "关掉后不发", 1).await;
     assert_eq!(st, 200);
-    settle().await;
+    settle(&base).await;
     assert_eq!(hook.count(), 1, "渠道关着就不该发: {:?}", hook.bodies());
 
     // ── 6. 首发失败落库待重投：请求里只试一次（重投归 notify_retry，另一个用例覆盖）──
@@ -173,7 +173,7 @@ async fn notify_webhook_events_and_smtp_test_mail() {
     let (st, _) = publish(&c, &base, &token, "失败落库待重投", 1).await;
     assert_eq!(st, 200);
     wait_until("首发失败", || hook.count() >= before + 1).await;
-    settle().await;
+    settle(&base).await;
     assert_eq!(hook.count(), before + 1, "首发只尝试一次，不在请求内重试: {:?}", hook.bodies());
     let (status, attempts, msg, created_at, next_at, payload): (
         String,
@@ -209,7 +209,7 @@ async fn notify_webhook_events_and_smtp_test_mail() {
     let (st, _) = publish(&c, &base, &token, "成功后不落账本", 1).await;
     assert_eq!(st, 200);
     wait_until("成功后投递", || hook.count() >= before + 1).await;
-    settle().await;
+    settle(&base).await;
     assert_eq!(hook.count(), before + 1, "成功只发一次: {:?}", hook.bodies());
     let rows_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notify_delivery")
         .fetch_one(&pool)
@@ -244,7 +244,7 @@ async fn notify_webhook_events_and_smtp_test_mail() {
         hook.bodies().iter().any(|e| e["event"] == "account.locked")
     })
     .await;
-    settle().await;
+    settle(&base).await;
     let locked: Vec<Value> =
         hook.bodies().into_iter().filter(|e| e["event"] == "account.locked").collect();
     assert_eq!(locked.len(), 1, "锁一次只发一个事件: {locked:?}");

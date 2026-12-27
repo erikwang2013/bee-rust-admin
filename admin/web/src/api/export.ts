@@ -12,7 +12,8 @@ const FILE_PREFIX: Partial<Record<ExportKind, string>> = {
 };
 
 export const exportApi = {
-  list: (q: ExportQuery) => http.get<Page<ExportTask>>('/exports', q),
+  list: (q: ExportQuery, silent = false) =>
+    http.get<Page<ExportTask>>('/exports', q, silent ? { silent: true } : undefined),
   /** 筛选条件与同步导出的 query 同名字段（`{}` = 全量），后端直接复用各自的取数结构 */
   create: (kind: ExportKind, params?: Record<string, unknown>) =>
     http.post<{ id: string; kind: string; status: number }>('/exports', { kind, params }),

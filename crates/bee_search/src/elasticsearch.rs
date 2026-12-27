@@ -50,6 +50,15 @@ impl SearchEngine for Elasticsearch {
         self.0.search(index, query).await
     }
 
+    async fn search_scroll(
+        &self,
+        index: &str,
+        query: SearchQuery,
+        keep_alive: &str,
+    ) -> Result<SearchResult, SearchError> {
+        self.0.search_scroll(index, query, keep_alive).await
+    }
+
     async fn scroll(&self, handle: ScrollHandle) -> Result<SearchResult, SearchError> {
         self.0.scroll(handle).await
     }
@@ -202,5 +211,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res["avg_score"]["value"], 42.0);
+    }
+
+    #[tokio::test]
+    async fn search_scroll_returns_a_cursor_and_scroll_advances_it() {
+        let base = mock(vec![
+            (
+                "/posts/_search",
+                post(|req: Request<Body>| async move {
+                    assert_eq!(req.uri().query(), Some("scroll=5m"));
+                    let mut payload = hit_payload();
+                    payload["_scroll_id"] = serde_json::json!("cursor-1");
+                    (StatusCode::OK, axum::Json(payload))
+                }),
+            ),
+            (
+                "/_search/scroll",
+                post(|req: Request<Body>| async move {
+                    let body = axum::body::to_bytes(req.into_body(), 4096).await.unwrap();
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(v["scroll_id"], "cursor-1");
+                    assert_eq!(v["scroll"], "1m");
+                    let mut payload = hit_payload();
+                    payload["_scroll_id"] = serde_json::json!("cursor-2");
+                    (StatusCode::OK, axum::Json(payload))
+                }),
+            ),
+        ])
+        .await;
+        let engine = Elasticsearch::new(base);
+        let first = engine
+            .search_scroll("posts", serde_json::json!({"match_all": {}}), "5m")
+            .await
+            .unwrap();
+        assert_eq!(first.scroll_id.as_deref(), Some("cursor-1"));
+
+        let next = engine.scroll(first.scroll_id.unwrap()).await.unwrap();
+        assert_eq!(next.scroll_id.as_deref(), Some("cursor-2"));
+        assert_eq!(next.total, 1);
     }
 }

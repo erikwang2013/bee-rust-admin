@@ -17,3 +17,6 @@ doc = false
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

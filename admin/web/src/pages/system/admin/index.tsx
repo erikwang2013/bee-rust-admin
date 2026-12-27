@@ -8,6 +8,7 @@ import ReloadOutlined from '@ant-design/icons/es/icons/ReloadOutlined';
 import type { ColumnsType } from 'antd/es/table';
 import { adminApi, type AdminForm, type AdminQuery } from '../../../api/admin';
 import { downloadCsv } from '../../../api/download';
+import { useDownload } from '../../../hooks/useDownload';
 import { roleApi } from '../../../api/role';
 import type { Admin, Role } from '../../../api/types';
 import { deptApi } from '../../../api/dept';
@@ -40,6 +41,8 @@ export default function AdminPage() {
   const [depts, setDepts] = useState<Dept[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Admin | null>(null);
+  const [saving, setSaving] = useState(false);
+  const { busy: downloading, run: runDownload } = useDownload();
 
   const load = useCallback(async (q: AdminQuery) => {
     setLoading(true);
@@ -67,7 +70,13 @@ export default function AdminPage() {
   };
 
   const openEdit = async (row: Admin) => {
-    const detail = await adminApi.get(row.id);
+    let detail: Admin;
+    try {
+      detail = await adminApi.get(row.id);
+    } catch {
+      // 拦截器已提示，不打开半截弹窗
+      return;
+    }
     setEditing(detail);
     // 「无部门」（库里 0）回显的是后端 enc(0) 的短串，不在部门选项里 → 归一成 ''（后端 '' = 0）。
     // 部门树没拉到时（无权限 / 请求失败）不归一：宁可显示原始短串，也不能把真有部门的记录
@@ -84,16 +93,29 @@ export default function AdminPage() {
   };
 
   const submit = async () => {
-    const v = await form.validateFields();
-    if (editing) {
-      await adminApi.update(editing.id, v);
-      message.success(t('common.saved'));
-    } else {
-      await adminApi.create(v);
-      message.success(t('common.created'));
+    if (saving) return;
+    let v: AdminForm;
+    try {
+      v = await form.validateFields();
+    } catch {
+      return;
     }
-    setModalOpen(false);
-    void load(query);
+    setSaving(true);
+    try {
+      if (editing) {
+        await adminApi.update(editing.id, v);
+        message.success(t('common.saved'));
+      } else {
+        await adminApi.create(v);
+        message.success(t('common.created'));
+      }
+      setModalOpen(false);
+      void load(query);
+    } catch {
+      // 拦截器已提示，保留弹窗可重试
+    } finally {
+      setSaving(false);
+    }
   };
 
   const columns: ColumnsType<Admin> = [
@@ -189,7 +211,12 @@ export default function AdminPage() {
           onChange={(v) => setQuery((q) => ({ ...q, status: v, page: 1 }))}
         />
         <Button icon={<ReloadOutlined />} onClick={() => void load(query)}>{t('common.refresh')}</Button>
-        <Button icon={<DownloadOutlined />} onClick={() => void downloadCsv('/admins/export', query, 'admins')}>
+        <Button
+          icon={<DownloadOutlined />}
+          loading={downloading === 'admin-export'}
+          disabled={downloading !== null}
+          onClick={() => void runDownload('admin-export', () => downloadCsv('/admins/export', query, 'admins'))}
+        >
           {t('common.export')}
         </Button>
         <ImportButton kind="admin" perm="system:admin:add" onDone={() => void load(query)} />
@@ -216,6 +243,7 @@ export default function AdminPage() {
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
         onOk={() => void submit()}
+        confirmLoading={saving}
         destroyOnHidden
         width={560}
       >

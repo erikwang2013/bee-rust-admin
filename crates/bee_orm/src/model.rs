@@ -136,6 +136,17 @@ pub struct ColumnDef {
     pub references: Option<Reference>,
 }
 
+/// One secondary index declared on a model (`#[bee(index)]` or
+/// `#[bee(unique)]`), as returned by [`Model::indexes`].
+///
+/// [`migrate`](crate::migrate) creates the index as
+/// `{table}_{column}_idx` (or `_uniq` when `unique`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexDef {
+    pub column: &'static str,
+    pub unique: bool,
+}
+
 /// One many-to-many relation of a model, as returned by [`Model::m2m`].
 ///
 /// A join table has no `Model` of its own: [`m2m`](crate::m2m) reads it with
@@ -256,6 +267,14 @@ pub trait Model: Send + Sync + 'static {
     /// [`migrate::sync`](crate::migrate::sync) — never by
     /// `add_missing_columns`, which is additive only.
     fn m2m() -> &'static [M2mDef] {
+        &[]
+    }
+
+    /// Secondary indexes declared on this model (`#[bee(index)]` /
+    /// `#[bee(unique)]`). Empty by default; the derive emits it only when a
+    /// field carries one of those attributes. [`migrate`](crate::migrate)
+    /// creates them after the columns exist.
+    fn indexes() -> &'static [IndexDef] {
         &[]
     }
 

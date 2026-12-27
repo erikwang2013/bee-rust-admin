@@ -45,7 +45,7 @@ fn compile_errors_match_the_frozen_table() {
     );
     expect_error(
         "struct Foo { #[bee(nope)] id: i64 }",
-        "bee_orm: unknown bee attribute for a field (expected column, pk, auto, ignore, auto_now_add, auto_now, soft_delete, shard_key, sql_type, fk)",
+        "bee_orm: unknown bee attribute for a field (expected column, pk, auto, ignore, auto_now_add, auto_now, soft_delete, shard_key, index, unique, sql_type, fk)",
     );
     expect_error(
         "struct Foo { #[bee(pk)] a: i64, #[bee(pk)] b: i64 }",
@@ -525,5 +525,23 @@ fn round9_crate_attribute_errors() {
     expect_error(
         "#[bee(crate = \"bee_orm\")] #[bee(crate = \"bee_rust::bee_orm\")] struct User { id: i64 }",
         "bee_orm: duplicate #[bee(crate)] attribute",
+    );
+}
+
+#[test]
+fn index_and_unique_expand_into_indexes() {
+    let expanded =
+        expand_str("struct User { id: i64, #[bee(unique)] email: String, #[bee(index)] age: i32 }")
+            .expect("must expand");
+    assert!(expanded.contains(
+        "fn indexes () -> & 'static [bee_orm :: model :: IndexDef] { & [bee_orm :: model :: IndexDef { column : \"email\" , unique : true } , bee_orm :: model :: IndexDef { column : \"age\" , unique : false }] }"
+    ));
+    // Unmarked models keep the trait default: no method is emitted.
+    let plain = expand_str("struct Plain { id: i64 }").expect("must expand");
+    assert!(!plain.contains("indexes"));
+
+    expect_error(
+        "struct Foo { id: i64, #[bee(index, ignore)] a: i64 }",
+        "bee_orm: #[bee(index)] / #[bee(unique)] is not valid on an ignored field",
     );
 }

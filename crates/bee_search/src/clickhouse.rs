@@ -41,6 +41,12 @@ fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\'', "''")
 }
 
+/// Quotes an identifier with backticks, doubling embedded backticks so a
+/// document key cannot break out of the quoted identifier.
+fn backtick(s: &str) -> String {
+    format!("`{}`", s.replace('`', "``"))
+}
+
 /// Formats a value for an INSERT column.
 fn col_value(v: &Value) -> String {
     match v {
@@ -95,9 +101,7 @@ impl SearchEngine for ClickHouse {
             .as_object()
             .map(|obj| {
                 obj.iter()
-                    .map(|(k, v)| {
-                        format!("`{}` {}", k.replace('`', ""), v.as_str().unwrap_or("String"))
-                    })
+                    .map(|(k, v)| format!("{} {}", backtick(k), v.as_str().unwrap_or("String")))
                     .collect()
             })
             .unwrap_or_default();
@@ -107,22 +111,23 @@ impl SearchEngine for ClickHouse {
             ));
         }
         let sql = format!(
-            "CREATE TABLE IF NOT EXISTS `{name}` (`id` String, {}) ENGINE = MergeTree ORDER BY `id`",
+            "CREATE TABLE IF NOT EXISTS {} (`id` String, {}) ENGINE = MergeTree ORDER BY `id`",
+            backtick(name),
             defs.join(", ")
         );
         self.exec(&sql).await
     }
 
     async fn delete_index(&self, name: &str) -> Result<(), SearchError> {
-        self.exec(&format!("DROP TABLE IF EXISTS `{name}`")).await
+        self.exec(&format!("DROP TABLE IF EXISTS {}", backtick(name))).await
     }
 
     async fn index(&self, index: &str, id: DocumentId, doc: Document) -> Result<(), SearchError> {
         let mut pairs = insert_pairs(&doc);
         pairs.push(("id".to_string(), format!("'{}'", escape(&id))));
-        let cols = pairs.iter().map(|(k, _)| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+        let cols = pairs.iter().map(|(k, _)| backtick(k)).collect::<Vec<_>>().join(", ");
         let vals = pairs.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>().join(", ");
-        let sql = format!("INSERT INTO `{index}` ({cols}) VALUES ({vals})");
+        let sql = format!("INSERT INTO {} ({cols}) VALUES ({vals})", backtick(index));
         self.exec(&sql).await
     }
 
@@ -150,7 +155,7 @@ impl SearchEngine for ClickHouse {
         if !cols.iter().any(|c| c == "id") {
             cols.push("id".into());
         }
-        let cols_sql = cols.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+        let cols_sql = cols.iter().map(|k| backtick(k)).collect::<Vec<_>>().join(", ");
         let vals: Vec<String> = docs
             .iter()
             .map(|(id, doc)| {
@@ -167,13 +172,15 @@ impl SearchEngine for ClickHouse {
                 format!("({})", row.join(", "))
             })
             .collect();
-        let sql = format!("INSERT INTO `{index}` ({cols_sql}) VALUES {}", vals.join(", "));
+        let sql =
+            format!("INSERT INTO {} ({cols_sql}) VALUES {}", backtick(index), vals.join(", "));
         self.exec(&sql).await?;
         Ok(BulkResult { indexed: docs.len() as u64, errors: Vec::new() })
     }
 
     async fn get(&self, index: &str, id: &DocumentId) -> Result<Option<Document>, SearchError> {
-        let sql = format!("SELECT * FROM `{index}` WHERE `id` = '{}' LIMIT 1", escape(id));
+        let sql =
+            format!("SELECT * FROM {} WHERE `id` = '{}' LIMIT 1", backtick(index), escape(id));
         let mut row = self.query_rows(&sql).await?.into_iter().next();
         if let Some(doc) = row.as_mut() {
             take_id(doc)?;
@@ -182,7 +189,8 @@ impl SearchEngine for ClickHouse {
     }
 
     async fn delete(&self, index: &str, id: &DocumentId) -> Result<(), SearchError> {
-        self.exec(&format!("ALTER TABLE `{index}` DELETE WHERE `id` = '{}'", escape(id))).await
+        self.exec(&format!("ALTER TABLE {} DELETE WHERE `id` = '{}'", backtick(index), escape(id)))
+            .await
     }
 
     async fn search(&self, index: &str, query: SearchQuery) -> Result<SearchResult, SearchError> {
@@ -193,7 +201,7 @@ impl SearchEngine for ClickHouse {
             // A user-supplied `sql` is trusted to carry its own LIMIT; the
             // default full-table scan is capped so search() cannot return
             // unbounded result sets.
-            .unwrap_or_else(|| format!("SELECT * FROM `{index}` LIMIT 1000"));
+            .unwrap_or_else(|| format!("SELECT * FROM {} LIMIT 1000", backtick(index)));
         let mut rows = self.query_rows(&sql).await?;
         let hits: Vec<SearchHit> = rows
             .drain(..)
@@ -203,12 +211,12 @@ impl SearchEngine for ClickHouse {
             })
             .collect::<Result<Vec<_>, SearchError>>()?;
         let total = hits.len() as u64;
-        Ok(SearchResult { total, hits, aggregations: None })
+        Ok(SearchResult { total, hits, aggregations: None, scroll_id: None })
     }
 
     async fn scroll(&self, _handle: ScrollHandle) -> Result<SearchResult, SearchError> {
         // ClickHouse has no scroll API; callers should re-run search instead.
-        Ok(SearchResult { total: 0, hits: Vec::new(), aggregations: None })
+        Ok(SearchResult { total: 0, hits: Vec::new(), aggregations: None, scroll_id: None })
     }
 
     async fn aggregate(&self, index: &str, aggs: Aggregations) -> Result<AggResult, SearchError> {
@@ -216,7 +224,7 @@ impl SearchEngine for ClickHouse {
             .get("sql")
             .and_then(|s| s.as_str())
             .map(str::to_string)
-            .unwrap_or_else(|| format!("SELECT count() AS count FROM `{index}`"));
+            .unwrap_or_else(|| format!("SELECT count() AS count FROM {}", backtick(index)));
         let rows = self.query_rows(&sql).await?;
         Ok(json!({ "rows": rows }))
     }
@@ -346,5 +354,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res["rows"][0]["id"], "1");
+    }
+
+    #[tokio::test]
+    async fn document_keys_and_index_names_are_backtick_escaped() {
+        let app = axum::Router::new().route(
+            "/",
+            post(|req: Request<Body>| async move {
+                let uri = req.uri().to_string();
+                let sql: String = reqwest::Url::parse(&format!("http://localhost{uri}"))
+                    .unwrap()
+                    .query_pairs()
+                    .find(|(k, _)| k == "query")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                assert!(sql.contains("`we``ird`"), "{sql}");
+                assert!(sql.contains("INSERT INTO `po``sts`"), "{sql}");
+                (StatusCode::OK, "")
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let engine = ClickHouse::new(format!("http://{addr}"));
+        engine.index("po`sts", "1".into(), json!({"we`ird": "x"})).await.unwrap();
     }
 }

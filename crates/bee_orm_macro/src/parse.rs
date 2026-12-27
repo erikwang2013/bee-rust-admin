@@ -19,6 +19,8 @@ struct FieldOptions {
     auto_now: bool,
     soft_delete: bool,
     shard_key: bool,
+    index: bool,
+    unique: bool,
     sql_type: Option<LitStr>,
     fk: Option<syn::Path>,
 }
@@ -35,6 +37,8 @@ pub(crate) struct Column {
     pub(crate) auto_now: bool,
     pub(crate) soft_delete: bool,
     pub(crate) shard_key: bool,
+    pub(crate) index: bool,
+    pub(crate) unique: bool,
     pub(crate) sql_type: Option<LitStr>,
     pub(crate) fk: Option<syn::Path>,
 }
@@ -287,13 +291,15 @@ pub(crate) fn parse_fields(
                     "auto_now" => options.auto_now = true,
                     "soft_delete" => options.soft_delete = true,
                     "shard_key" => options.shard_key = true,
+                    "index" => options.index = true,
+                    "unique" => options.unique = true,
                     "sql_type" => options.sql_type = Some(meta.value()?.parse()?),
                     "fk" => options.fk = Some(meta.value()?.parse()?),
                     _ => {
                         return Err(meta.error(
                             "bee_orm: unknown bee attribute for a field (expected column, pk, \
                              auto, ignore, auto_now_add, auto_now, soft_delete, shard_key, \
-                             sql_type, fk)",
+                             index, unique, sql_type, fk)",
                         ));
                     }
                 }
@@ -350,6 +356,12 @@ pub(crate) fn parse_fields(
                 "bee_orm: #[bee(fk)] is not valid on an ignored field",
             ));
         }
+        if (options.index || options.unique) && options.ignore {
+            errors.push(Error::new(
+                ident.span(),
+                "bee_orm: #[bee(index)] / #[bee(unique)] is not valid on an ignored field",
+            ));
+        }
         // An ignored field is not persisted, so `from_row` would default it
         // and `shard_key()` on a loaded row would route to the wrong shard.
         if options.shard_key && options.ignore {
@@ -397,6 +409,8 @@ pub(crate) fn parse_fields(
             auto_now: options.auto_now,
             soft_delete: options.soft_delete,
             shard_key: options.shard_key,
+            index: options.index,
+            unique: options.unique,
             sql_type: options.sql_type,
             fk: options.fk,
         });

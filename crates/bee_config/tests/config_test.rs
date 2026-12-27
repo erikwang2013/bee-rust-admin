@@ -51,6 +51,20 @@ struct SlowWriterConfig {
     run_mode: String,
 }
 
+#[derive(Deserialize, Debug, PartialEq, Config)]
+struct OverlayConfig {
+    app_name: String,
+    http_port: u16,
+    run_mode: String,
+}
+
+// `#[config(crate = "…")]` resolves the macro's paths through the given path.
+#[derive(Deserialize, Debug, PartialEq, Config)]
+#[config(crate = "bee_config")]
+struct CrateAttrConfig {
+    app_name: String,
+}
+
 fn write_test_conf(path: &std::path::Path, port: u16, mode: &str) {
     std::fs::write(path, format!("app_name = test-app\nhttp_port = {port}\nrun_mode = {mode}\n"))
         .unwrap();
@@ -188,5 +202,33 @@ fn test_reload_and_watch() {
     assert_eq!(cfg.http_port, 9090);
     assert_eq!(cfg.run_mode, "prod");
 
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn runmode_section_overrides_default_keys() {
+    let (dir, path) = temp_dir("overlay");
+    std::fs::write(
+        &path,
+        "app_name = test-app\nhttp_port = 8080\nrun_mode = dev\nrunmode = prod\n\
+         \n[prod]\nhttp_port = 9090\nrun_mode = prod\n\
+         \n[test]\nhttp_port = 1000\n",
+    )
+    .unwrap();
+
+    let cfg = OverlayConfig::load(&path).unwrap();
+    assert_eq!(cfg.app_name, "test-app");
+    assert_eq!(cfg.http_port, 9090);
+    assert_eq!(cfg.run_mode, "prod");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn crate_attribute_resolves_the_config_path() {
+    let (dir, path) = temp_dir("crate_attr");
+    std::fs::write(&path, "app_name = test-app\n").unwrap();
+    let cfg = CrateAttrConfig::load(&path).unwrap();
+    assert_eq!(cfg.app_name, "test-app");
     std::fs::remove_dir_all(&dir).ok();
 }

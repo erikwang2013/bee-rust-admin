@@ -29,6 +29,9 @@ export const common = {
   'common.no_permission': 'Permission denied',
   'common.export_failed': 'Export failed',
   'common.mascot_alt': 'Ah Shou',
+  'common.session_expired': 'Session expired, please sign in again',
+  'common.load_failed': 'Failed to load',
+  'common.retry': 'Retry',
 
   // ---- Local form validation ----
   'validate.required': '{field} is required',

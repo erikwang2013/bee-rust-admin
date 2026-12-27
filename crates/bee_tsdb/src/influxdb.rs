@@ -16,9 +16,12 @@ pub struct InfluxDB {
     base_url: String,
     bucket: String,
     org: String,
+    token: Option<String>,
 }
 
 impl InfluxDB {
+    /// No API token: works only against an InfluxDB instance with auth
+    /// disabled. Use [`InfluxDB::with_token`] for a normal v2 server.
     pub fn new(base_url: impl Into<String>) -> Self {
         Self::new_with_credentials(base_url, "bee", "bee")
     }
@@ -33,6 +36,21 @@ impl InfluxDB {
             base_url: base_url.into(),
             bucket: bucket.into(),
             org: org.into(),
+            token: None,
+        }
+    }
+
+    /// Send `Authorization: Token <token>` on every request (InfluxDB v2 API
+    /// tokens).
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
+    }
+
+    fn request(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.token {
+            Some(token) => req.header(reqwest::header::AUTHORIZATION, format!("Token {token}")),
+            None => req,
         }
     }
 }
@@ -53,7 +71,7 @@ impl TimeSeriesDB for InfluxDB {
             "{}/api/v2/write?bucket={}&org={}&precision=ns",
             self.base_url, self.bucket, self.org
         );
-        let res = self.client.post(url).body(body).send().await.map_err(conn_err)?;
+        let res = self.request(self.client.post(url).body(body)).send().await.map_err(conn_err)?;
         check_status(res, "influxdb", "write").await
     }
 
@@ -83,10 +101,12 @@ impl TimeSeriesDB for InfluxDB {
             }
         }
         let res = self
-            .client
-            .post(format!("{}/api/v2/query?org={}", self.base_url, self.org))
-            .header("Accept", "application/csv")
-            .json(&serde_json::json!({ "query": flux, "type": "flux" }))
+            .request(
+                self.client
+                    .post(format!("{}/api/v2/query?org={}", self.base_url, self.org))
+                    .header("Accept", "application/csv")
+                    .json(&serde_json::json!({ "query": flux, "type": "flux" })),
+            )
             .send()
             .await
             .map_err(conn_err)?;
@@ -114,9 +134,11 @@ impl TimeSeriesDB for InfluxDB {
             t = flux_str(&spec.target),
         );
         let res = self
-            .client
-            .post(format!("{}/api/v2/tasks", self.base_url))
-            .json(&serde_json::json!({ "flux": flux }))
+            .request(
+                self.client
+                    .post(format!("{}/api/v2/tasks", self.base_url))
+                    .json(&serde_json::json!({ "flux": flux })),
+            )
             .send()
             .await
             .map_err(conn_err)?;
@@ -329,6 +351,23 @@ mod tests {
         .await;
         let db = InfluxDB::new_with_credentials(base, "bee", "myorg");
         db.write_point(make_point(1, &[("host", "srv 1")])).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn token_is_sent_as_influxdb_v2_authorization_header() {
+        let base = mock(vec![(
+            "/api/v2/write",
+            post(|req: Request<Body>| async move {
+                assert_eq!(
+                    req.headers().get("authorization").and_then(|v| v.to_str().ok()),
+                    Some("Token secret-token")
+                );
+                (StatusCode::NO_CONTENT, "")
+            }),
+        )])
+        .await;
+        let db = InfluxDB::new(base).with_token("secret-token");
+        db.write_point(make_point(1, &[])).await.unwrap();
     }
 
     #[tokio::test]

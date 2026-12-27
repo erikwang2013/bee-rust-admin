@@ -404,6 +404,27 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream
             }
         }
     });
+    // Secondary indexes: emitted only when a field carries `index`/`unique`.
+    let index_defs: Vec<proc_macro2::TokenStream> = columns
+        .iter()
+        .filter(|column| column.index || column.unique)
+        .map(|column| {
+            let name = &column.column;
+            let unique = column.unique;
+            quote_spanned! { name.span() =>
+                #orm::model::IndexDef { column: #name, unique: #unique }
+            }
+        })
+        .collect();
+    let indexes_method = if index_defs.is_empty() {
+        None
+    } else {
+        Some(quote! {
+            fn indexes() -> &'static [#orm::model::IndexDef] {
+                &[#(#index_defs),*]
+            }
+        })
+    };
 
     // One forwarder per listed hook; `Self::hook(self)` resolves to the
     // same-named inherent method (never recurses into the trait default).
@@ -457,6 +478,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream
             fn columns() -> &'static [#orm::model::ColumnDef] {
                 &[#(#column_defs),*]
             }
+
+            #indexes_method
 
             #m2m_method
 

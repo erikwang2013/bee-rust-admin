@@ -11,21 +11,24 @@ categories.workspace = true
 readme.workspace = true
 
 [dependencies]
-bee_config = { version = "1.6.2", path = "../bee_config", optional = true }
-bee_logs = { version = "1.6.2", path = "../bee_logs", optional = true }
-bee_cache = { version = "1.6.2", path = "../bee_cache", optional = true }
-bee_template = { version = "1.6.2", path = "../bee_template", optional = true }
-bee_kv = { version = "1.6.2", path = "../bee_kv", optional = true }
-bee_search = { version = "1.6.2", path = "../bee_search", optional = true }
-bee_graph = { version = "1.6.2", path = "../bee_graph", optional = true }
-bee_tsdb = { version = "1.6.2", path = "../bee_tsdb", optional = true }
-bee_orm = { version = "1.6.2", path = "../bee_orm", optional = true }
-bee_session = { version = "1.6.2", path = "../bee_session", optional = true }
-bee_router = { version = "1.6.2", path = "../bee_router", optional = true }
+bee_config = { version = "1.7.0", path = "../bee_config", optional = true }
+bee_logs = { version = "1.7.0", path = "../bee_logs", optional = true }
+bee_cache = { version = "1.7.0", path = "../bee_cache", optional = true }
+bee_template = { version = "1.7.0", path = "../bee_template", optional = true }
+bee_kv = { version = "1.7.0", path = "../bee_kv", optional = true }
+bee_search = { version = "1.7.0", path = "../bee_search", optional = true }
+bee_graph = { version = "1.7.0", path = "../bee_graph", optional = true }
+bee_tsdb = { version = "1.7.0", path = "../bee_tsdb", optional = true }
+bee_orm = { version = "1.7.0", path = "../bee_orm", optional = true }
+bee_session = { version = "1.7.0", path = "../bee_session", optional = true }
+bee_router = { version = "1.7.0", path = "../bee_router", optional = true }
 
 [features]
 default = ["full"]
-full = ["router", "orm", "kv", "config", "logs", "cache", "session", "security", "template"]
+full = [
+    "router", "orm", "kv", "config", "logs", "cache", "session", "security", "template",
+    "search", "graph", "tsdb",
+]
 security = ["bee_router/security"]
 router = ["bee_router", "bee_session", "bee_template", "bee_config", "bee_logs"]
 orm = ["bee_orm", "bee_config", "bee_cache"]
@@ -36,13 +39,32 @@ orm-mysql = ["orm", "bee_orm/mysql"]
 orm-chrono = ["orm", "bee_orm/chrono"]
 orm-rust_decimal = ["orm", "bee_orm/rust_decimal"]
 kv = ["bee_kv"]
+kv-redis = ["kv", "bee_kv/redis"]
+kv-redis-tls = ["kv-redis", "bee_kv/redis-tls"]
+kv-redis-sentinel = ["kv-redis", "bee_kv/redis-sentinel"]
+kv-redis-cluster = ["kv-redis", "bee_kv/redis-cluster"]
+kv-memcached = ["kv", "bee_kv/memcached"]
 search = ["bee_search"]
+search-elasticsearch = ["search", "bee_search/elasticsearch"]
+search-opensearch = ["search", "bee_search/opensearch"]
+search-clickhouse = ["search", "bee_search/clickhouse"]
 graph = ["bee_graph"]
+graph-neo4j = ["graph", "bee_graph/neo4j"]
+graph-nebulagraph = ["graph", "bee_graph/nebulagraph"]
+graph-arangodb = ["graph", "bee_graph/arangodb"]
 tsdb = ["bee_tsdb"]
+tsdb-influxdb = ["tsdb", "bee_tsdb/influxdb"]
+tsdb-iotdb = ["tsdb", "bee_tsdb/iotdb"]
+tsdb-questdb = ["tsdb", "bee_tsdb/questdb"]
 template = ["bee_template"]
 config = ["bee_config"]
 logs = ["bee_logs"]
 cache = ["bee_cache", "bee_config"]
+cache-redis = ["cache", "bee_cache/redis"]
+cache-redis-tls = ["cache-redis", "bee_cache/redis-tls"]
+cache-redis-sentinel = ["cache-redis", "bee_cache/redis-sentinel"]
+cache-redis-cluster = ["cache-redis", "bee_cache/redis-cluster"]
+cache-memcache = ["cache", "bee_cache/memcache"]
 session = ["bee_session", "bee_cache"]
 
 # Build the docs with every feature: the optional backends gate public modules.

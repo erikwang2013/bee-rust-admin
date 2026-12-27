@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_TRAIL_POINTS,
+  appendKeyboardTrail,
+  arrowDelta,
+  clamp,
   clickAnswer,
   rotateAnswer,
   sliderAnswerWithTrail,
@@ -131,5 +134,42 @@ describe('clickAnswer', () => {
   it('数量对上就按点击顺序原样交出', () => {
     const pts: [number, number][] = [[50, 60], [120, 90], [200, 30]];
     expect(clickAnswer(pts, 3)).toEqual({ Click: pts });
+  });
+});
+
+describe('键盘交互数学', () => {
+  it('clamp 夹在区间内；min > max 时以 min 为准', () => {
+    expect(clamp(-5, 0, 10)).toBe(0);
+    expect(clamp(15, 0, 10)).toBe(10);
+    expect(clamp(7, 0, 10)).toBe(7);
+    expect(clamp(5, 20, 10)).toBe(20);
+  });
+
+  it('方向键映射到带符号步进，Home/End/其它键返回 null', () => {
+    expect(arrowDelta('ArrowLeft', 5)).toBe(-5);
+    expect(arrowDelta('ArrowUp', 5)).toBe(-5);
+    expect(arrowDelta('ArrowRight', 5)).toBe(5);
+    expect(arrowDelta('ArrowDown', 12)).toBe(12);
+    expect(arrowDelta('Home', 5)).toBeNull();
+    expect(arrowDelta('Enter', 5)).toBeNull();
+  });
+
+  it('键盘滑块轨迹：按真实时间累积到 ≥4 点，停顿超过 5 秒重新计时', () => {
+    let trail = appendKeyboardTrail(null, 0, 5, 1000);
+    trail = appendKeyboardTrail(trail, 5, 10, 1150);
+    trail = appendKeyboardTrail(trail, 10, 15, 1300);
+    trail = appendKeyboardTrail(trail, 15, 20, 1450);
+    trail = appendKeyboardTrail(trail, 20, 25, 1600);
+    expect(trail.points.length).toBeGreaterThanOrEqual(4);
+    expect(trail.points[0][2]).toBe(0);
+    expect(trail.points[trail.points.length - 1][2]).toBe(600);
+    const answer = sliderAnswerWithTrail(25, trail.points) as {
+      SliderWithTrail: { x: number; trail: number[][]; duration_ms: number };
+    };
+    expect(answer.SliderWithTrail.duration_ms).toBe(600);
+
+    const restarted = appendKeyboardTrail(trail, 25, 30, 8000);
+    expect(restarted.start).toBe(8000);
+    expect(restarted.points).toEqual([[25, 0, 0], [30, 0, 0]]);
   });
 });

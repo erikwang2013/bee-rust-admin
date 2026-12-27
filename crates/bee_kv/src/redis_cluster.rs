@@ -31,8 +31,6 @@
 //! [`KvError::OperationFailed`].
 
 use async_trait::async_trait;
-use deadpool_redis::cluster::Config;
-use deadpool_redis::{Runtime, Timeouts};
 
 use crate::KvError;
 use crate::redis_ha::{HaBackend, impl_kv_store_for_ha};
@@ -82,7 +80,9 @@ impl RedisClusterStore {
     /// `response_timeout` is not enforced. Connects eagerly, like
     /// [`RedisClusterStore::new`].
     pub async fn with_options(urls: &[&str], options: RedisOptions) -> Result<Self, KvError> {
-        let pool = connect_pool(urls, options.max_size).await?;
+        let pool = bee_cache::shared::redis::cluster::build_pool(urls, options.max_size)
+            .await
+            .map_err(KvError::ConnectionError)?;
         Ok(Self { backend: ClusterBackend { pool } })
     }
 
@@ -100,45 +100,13 @@ impl RedisClusterStore {
     }
 }
 
-/// Build a cluster pool and prove a node serves a command, so a bad URL or an
-/// unreachable cluster fails at construction.
-async fn connect_pool(
-    urls: &[&str],
-    max_size: usize,
-) -> Result<deadpool_redis::cluster::Pool, KvError> {
-    let urls = urls.iter().map(|url| url.to_string()).collect::<Vec<_>>();
-    let pool = Config::from_urls(urls)
-        .builder()
-        .map_err(conn_err)?
-        .max_size(max_size.max(1))
-        .timeouts(Timeouts {
-            wait: Some(std::time::Duration::from_secs(30)),
-            create: Some(std::time::Duration::from_secs(5)),
-            recycle: Some(std::time::Duration::from_secs(5)),
-        })
-        .runtime(Runtime::Tokio1)
-        .build()
-        .map_err(conn_err)?;
-    let mut conn = pool.get().await.map_err(conn_err)?;
-    // Cluster commands have no configurable response bound; keep the eager
-    // construction probe from hanging forever on a node that accepts TCP and
-    // never replies.
-    let ping = redis::cmd("PING");
-    let reply = ping.query_async::<String>(&mut conn);
-    tokio::time::timeout(std::time::Duration::from_secs(30), reply)
-        .await
-        .map_err(|_| {
-            KvError::ConnectionError("cluster: PING timed out after 30s during construction".into())
-        })?
-        .map_err(conn_err)?;
-    Ok(pool)
-}
-
 impl_kv_store_for_ha!(RedisClusterStore);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deadpool_redis::Runtime;
+    use deadpool_redis::cluster::Config;
 
     fn config() -> Config {
         Config::from_urls(vec!["redis://127.0.0.1:7000".to_string()])

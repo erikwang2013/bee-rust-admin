@@ -32,6 +32,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: 单元测试（框架 + 后台）
+        env:
+          # 显式跳过真库集成用例；真库全链路在下面的专用步骤里跑
+          BEE_ADMIN_SKIP_DB: "1"
         run: cargo test --workspace
 
       - name: 真库集成测试（框架 ORM）

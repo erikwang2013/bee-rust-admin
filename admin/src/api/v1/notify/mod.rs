@@ -116,6 +116,8 @@ pub async fn save_config(
     AppJson(body): AppJson<NotifyBody>,
 ) -> Result<(AuditDetail, Json<Value>), ApiError> {
     auth.require("system:notify:edit")?;
+    // 读旧值→合并口令三态→落库必须串行，否则并发保存会用旧密文覆盖刚轮换的密钥
+    let _config = crate::config_lock::lock().await;
 
     let old = notify::load(&state.db).await.map_err(ApiError::from)?;
     // 口令的三种语义在这里决掉，`notify::save` 只认「要存进库的形态」

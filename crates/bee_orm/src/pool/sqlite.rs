@@ -50,11 +50,21 @@ impl Pool {
     /// In-memory databases are clamped to a single connection: every SQLite
     /// connection to `:memory:` opens its own private database, so a larger
     /// pool would silently spread writes across unrelated databases.
+    ///
+    /// File databases set a 5-second `busy_timeout` and `journal_mode=WAL` on
+    /// every connection: SQLite's defaults (no wait, rollback journal) make a
+    /// second concurrent writer fail immediately with `database is locked`.
     pub fn connect(dsn: &str, max_size: u32) -> Result<Self> {
         let (manager, max_size) = if dsn == ":memory:" {
             (SqliteConnectionManager::memory(), 1)
         } else {
-            (SqliteConnectionManager::file(dsn), max_size.max(1))
+            let manager = SqliteConnectionManager::file(dsn).with_init(|conn| {
+                conn.busy_timeout(std::time::Duration::from_secs(5))?;
+                // `PRAGMA journal_mode` returns a row, so run it as a query.
+                conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
+                Ok(())
+            });
+            (manager, max_size.max(1))
         };
         let inner = r2d2::Pool::builder().max_size(max_size).build(manager).map_err(conn_err)?;
         Ok(Self { inner, max_size })
@@ -137,7 +147,7 @@ pub struct CheckedConn {
 impl CheckedConn {
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
         let mut stmt = self.conn.prepare(sql).map_err(query_err)?;
-        let names: Vec<String> = stmt.column_names().into_iter().map(|n| n.to_string()).collect();
+        let names: Vec<String> = stmt.column_names().map(|n| n.to_string()).collect();
         let mut rows = stmt.query(params_from_iter(params)).map_err(query_err)?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().map_err(query_err)? {
@@ -282,5 +292,23 @@ mod tests {
         assert_eq!(status.max_size, 1);
         assert_eq!(status.size, Some(1));
         assert_eq!(status.available, Some(0));
+    }
+
+    #[test]
+    fn file_pool_sets_busy_timeout_and_wal() {
+        let path =
+            std::env::temp_dir().join(format!("bee_sqlite_pragma_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = Pool::connect(path.to_str().unwrap(), 2).unwrap();
+        let conn = pool.get().unwrap();
+        let mode = conn.query("PRAGMA journal_mode", &[]).unwrap();
+        assert_eq!(mode[0]["journal_mode"], "wal");
+        let timeout = conn.query("PRAGMA busy_timeout", &[]).unwrap();
+        assert_eq!(timeout[0]["timeout"], 5000);
+        drop(conn);
+        drop(pool);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 }

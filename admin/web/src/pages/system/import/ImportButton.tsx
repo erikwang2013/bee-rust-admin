@@ -5,6 +5,7 @@ import FileTextOutlined from '@ant-design/icons/es/icons/FileTextOutlined';
 import UploadOutlined from '@ant-design/icons/es/icons/UploadOutlined';
 import type { ColumnsType } from 'antd/es/table';
 import { downloadCsv } from '../../../api/download';
+import { useDownload } from '../../../hooks/useDownload';
 import { importApi } from '../../../api/import';
 import type { ImportKind, ImportReport, ImportRow } from '../../../api/types';
 import Auth from '../../../auth/Auth';
@@ -31,6 +32,7 @@ export default function ImportButton({
   const [file, setFile] = useState<File | null>(null);
   const [report, setReport] = useState<ImportReport | null>(null);
   const [loading, setLoading] = useState(false);
+  const { busy: downloading, run: runDownload } = useDownload();
 
   const close = () => {
     setOpen(false);
@@ -82,7 +84,10 @@ export default function ImportButton({
           <Space wrap>
             <Button
               icon={<DownloadOutlined />}
-              onClick={() => void downloadCsv('/imports/template', { kind }, `${kind}_import_template`)}
+              loading={downloading === 'import-template'}
+              disabled={downloading !== null}
+              onClick={() => void runDownload('import-template', () =>
+                downloadCsv('/imports/template', { kind }, `${kind}_import_template`))}
             >
               {t('import.template')}
             </Button>

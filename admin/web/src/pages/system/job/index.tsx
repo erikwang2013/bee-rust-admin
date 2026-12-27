@@ -44,6 +44,7 @@ function JobList() {
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState<Job | null>(null);
   const [modal, setModal] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
 
   const load = useCallback(async (q: JobQuery) => {
@@ -66,12 +67,24 @@ function JobList() {
   };
 
   const submit = async () => {
-    if (!editing) return;
-    const v = await form.validateFields();
-    await jobApi.update(editing.id, { cron: String(v.cron), status: v.status });
-    message.success(t('common.saved'));
-    setModal(false);
-    void load(query);
+    if (!editing || saving) return;
+    let v: JobFormValues;
+    try {
+      v = await form.validateFields();
+    } catch {
+      return;
+    }
+    setSaving(true);
+    try {
+      await jobApi.update(editing.id, { cron: String(v.cron), status: v.status });
+      message.success(t('common.saved'));
+      setModal(false);
+      void load(query);
+    } catch {
+      // 拦截器已提示，保留弹窗可重试
+    } finally {
+      setSaving(false);
+    }
   };
 
   /**
@@ -163,6 +176,7 @@ function JobList() {
         open={modal}
         onCancel={() => setModal(false)}
         onOk={() => void submit()}
+        confirmLoading={saving}
         destroyOnHidden
         width={480}
       >

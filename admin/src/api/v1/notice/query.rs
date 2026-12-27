@@ -20,8 +20,10 @@ pub(super) fn notice_filter(q: &NoticeQuery) -> (String, Vec<DbValue>) {
     let mut conds: Vec<&str> = Vec::new();
     let mut params: Vec<DbValue> = Vec::new();
     if let Some(t) = q.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        conds.push("title LIKE ?");
-        params.push(format!("%{t}%").into());
+        // 与 `filter_contains` 同一口径：字面量里的 LIKE 通配符与转义符本身都转义
+        let escaped = t.replace('!', "!!").replace('%', "!%").replace('_', "!_");
+        conds.push("title LIKE ? ESCAPE '!'");
+        params.push(format!("%{escaped}%").into());
     }
     if let Some(s) = q.status {
         conds.push("status = ?");
@@ -73,8 +75,14 @@ mod tests {
             status: Some(0),
         };
         let (sql, params) = notice_filter(&q);
-        assert_eq!(sql, " WHERE title LIKE ? AND status = ?");
+        assert_eq!(sql, " WHERE title LIKE ? ESCAPE '!' AND status = ?");
         assert_eq!(params, vec![DbValue::Text("%维护%".into()), DbValue::Int(0)]);
+
+        // 用户输入里的 LIKE 通配符 / 转义符按字面匹配，不改变查询语义
+        let q = NoticeQuery { title: Some("50%_!".into()), status: None, ..q };
+        let (sql, params) = notice_filter(&q);
+        assert_eq!(sql, " WHERE title LIKE ? ESCAPE '!'");
+        assert_eq!(params, vec![DbValue::Text("%50!%!_!!%".into())]);
 
         let q = NoticeQuery { title: Some("   ".into()), status: None, ..q };
         let (sql, params) = notice_filter(&q);

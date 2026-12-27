@@ -214,6 +214,10 @@ fn render() -> String {
     out.push_str("# TYPE process_start_time_seconds gauge\n");
     out.push_str(&format!("process_start_time_seconds {}\n", *START));
 
+    out.push_str("# HELP notify_inflight 正在投递的通知事件数\n");
+    out.push_str("# TYPE notify_inflight gauge\n");
+    out.push_str(&format!("notify_inflight {}\n", crate::notify::inflight()));
+
     out.push_str("# HELP http_requests_total 按状态码大类的请求总数\n");
     out.push_str("# TYPE http_requests_total counter\n");
     for (i, class) in ["2xx", "3xx", "4xx", "5xx"].iter().enumerate() {
@@ -384,6 +388,8 @@ mod tests {
         let out = render();
         assert!(out.contains("# TYPE process_start_time_seconds gauge\n"));
         assert!(out.contains("\nprocess_start_time_seconds "));
+        assert!(out.contains("# TYPE notify_inflight gauge\n"));
+        assert!(out.contains("\nnotify_inflight "));
         for class in ["2xx", "3xx", "4xx", "5xx"] {
             assert!(
                 out.contains(&format!("http_requests_total{{status=\"{class}\"}} ")),

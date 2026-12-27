@@ -147,9 +147,7 @@ exit on `SIGTERM` (systemd policy `on-failure` restarts automatically).
 | **Site info** | One line on the login page and at the bottom of the sidebar: version (injected at build time; release artifacts show the real tag, local builds show `dev`), copyright, project URL (links to the repository) — copyright text / project URL / visibility are read from public system config keys; including the version in bug reports saves the most time |
 
 The documentation site indexes 97 API entries (95 business entries + `/api/v1/health` liveness + `/api/v1/version`;
-the notice list/unread each have one entry under v1 and v2). Full definitions of paths and fields are in the
-[design doc §5.3](docs/superpowers/specs/2026-10-05-bee-rust-admin-design.md),
-and the contracts for dicts / jobs / notices / i18n are in the [Group C design](docs/superpowers/plans/2026-10-06-bra-v1.5-c-modules.md).
+the notice list/unread each have one entry under v1 and v2).
 
 **API versions**: the version is in the path prefix, `/api/v1` is the existing contract, `/api/v2` is the current notice contract;
 **breaking changes only go into a new version**, released versions never drop fields or change their meaning (new fields are the exception).
@@ -205,13 +203,10 @@ docs/
   faq.md                ★ FAQ and operations (usage chapter 5 as a separate book: troubleshooting, backup/restore, cleaning plaintext backups)
   release-checklist.md  ★ release / upgrade checklist (tick each item)
   release.md            how to release (scripts/release.sh usage, artifact conventions, post-release checks)
-  ponytail-debt.md      deliberately deferred items (summary view of the ponytail: comments in the source)
   scaffold.md           module scaffolding usage (generated output must compile before it is written)
   diagrams/             the 4 SVG diagrams referenced by this README
   pet/                  project pet "Keeper" five-state SVG + renderer (node render.mjs)
   social/               social preview image 1280×640 (upload the PNG under Settings → Social preview)
-  superpowers/specs/    design docs (data model, API list, data scope rules)
-  superpowers/plans/    implementation plans (ORM execution layer, backend, frontend)
 install.sh              ★ one-command installer (fetch release artifact / build from source → generate config → install systemd + nginx → self-check)
 scripts/
   lib/                  install.sh step implementations (install-*.sh and shared functions; install.sh fails immediately if missing)
@@ -249,7 +244,7 @@ docker-compose.tls.yml  HTTPS overlay (certs/ + TLS nginx template)
 | Component | Version |
 |---|---|
 | Rust | 1.99+ (edition 2024) |
-| bee-rust | 1.6.2 (vendored under `crates/`; local router/config patches preserved) |
+| bee-rust | 1.7.0 (vendored under `crates/`; local router/config patches preserved) |
 | MySQL | 8.0+ (developed on 8.4, utf8mb4) |
 | Node / pnpm | Node 22.12+ / pnpm 10+ |
 | nginx | any recent version (only needed for production deployment) |
@@ -470,10 +465,15 @@ cargo test -p bee_admin --bins
 # Note: drops all tables in the test database and recreates them; only run against a test database
 BEE_ADMIN_DB_DSN='mysql://user:pass@127.0.0.1:3306/bee_admin_test' \
   cargo test -p bee_admin -- --nocapture
+
+# Unit tests only / explicit skip of DB suites (the CI unit-test step sets this explicitly too)
+BEE_ADMIN_SKIP_DB=1 cargo test -p bee_admin
 ```
 
 `BEE_ADMIN_DB_DSN` overrides `[db] dsn` from the config (so test credentials need not be committed); integration tests have a
 **production-database guardrail** — they refuse to run when the database name in the DSN does not end with `_test`.
+When `BEE_ADMIN_DB_DSN` is unset, integration tests now fail loudly instead of silently skipping; set `BEE_ADMIN_SKIP_DB=1` explicitly
+to run only unit tests without a database.
 
 ### Deployment
 

@@ -19,11 +19,11 @@
 //! or a lossy adapter.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use memcache::{Client, CommandError, MemcacheError};
 
+use crate::shared::memcache::{NON_NUMERIC_COUNTER, create_counter, normalize, wire_expiration};
 use crate::{Cache, CacheError};
 
 /// A [`Cache`] backed by a memcached server.
@@ -109,50 +109,6 @@ impl Cache for MemcacheCache {
     }
 }
 
-/// Make sure `key` holds a counter, creating it at 0 when it is absent.
-///
-/// `increment` alone does not honour the trait's "a missing key is set to 0
-/// before incrementing": asked for a missing key, memcached *creates it at 0
-/// and returns 0 without applying the delta* (the binary protocol's
-/// initial-value semantic), so `incr` on a fresh key would report 0 instead of
-/// the 1 the trait promises. Costs one extra round trip per increment; reading
-/// the reply `0` as "just created" instead would break the moment the protocol
-/// or the initial value changes.
-fn create_counter(client: &Client, key: &str) -> Result<(), MemcacheError> {
-    match client.add(key, "0", 0) {
-        Ok(()) => Ok(()),
-        // Already there — all we wanted. (The text protocol reports this as a
-        // `NOT_STORED` reply the client maps to `Ok(())`; the binary one as
-        // `KeyExists`.)
-        Err(MemcacheError::CommandError(CommandError::KeyExists)) => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-/// `host:port` is what users type; the URL parser needs a scheme.
-fn normalize(addr: &str) -> String {
-    if addr.contains("://") { addr.to_string() } else { format!("memcache://{addr}") }
-}
-
-/// The wire expiration for a positive TTL.
-///
-/// Beyond 30 days the protocol switches meaning and the value is an absolute
-/// unix timestamp instead of an offset. Both forms are `u32`, hence the
-/// saturation; `0` (never expires) is the caller's business, not this
-/// function's.
-fn wire_expiration(seconds: u64) -> u32 {
-    const THIRTY_DAYS: u64 = 60 * 60 * 24 * 30;
-    if seconds > THIRTY_DAYS {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        return now.saturating_add(seconds).min(u32::MAX as u64) as u32;
-    }
-    seconds as u32
-}
-
-/// The binary protocol's "increment/decrement on a non-numeric value" status;
-/// the crate leaves protocol statuses it has no name for as `Unknown`.
-const NON_NUMERIC_COUNTER: u16 = 0x0006;
-
 /// A server-side refusal of the *stored data* — `increment` on a non-numeric
 /// value — is not a connection problem; everything else is. (The binary
 /// protocol reports that refusal as a status code, the text one as a
@@ -165,37 +121,5 @@ fn map_err(e: MemcacheError) -> CacheError {
         }
         MemcacheError::ClientError(_) => CacheError::SerializeError(message),
         _ => CacheError::ConnectionError(message),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bare_host_port_gets_a_scheme() {
-        assert_eq!(normalize("127.0.0.1:11211"), "memcache://127.0.0.1:11211");
-        assert_eq!(normalize("memcache://host:11211"), "memcache://host:11211");
-    }
-
-    #[test]
-    fn short_ttls_are_offsets() {
-        assert_eq!(wire_expiration(1), 1);
-        // Exactly 30 days is still an offset; the protocol switches *above* it.
-        assert_eq!(wire_expiration(60 * 60 * 24 * 30), 2_592_000);
-    }
-
-    #[test]
-    fn long_ttls_become_absolute_timestamps() {
-        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        let seconds = 60 * 60 * 24 * 31;
-        let absolute = wire_expiration(seconds) as u64;
-        assert!(absolute >= before + seconds, "{absolute} < {before} + {seconds}");
-        assert!(absolute <= before + seconds + 5, "{absolute}");
-    }
-
-    #[test]
-    fn absurd_ttls_saturate_instead_of_wrapping() {
-        assert_eq!(wire_expiration(u64::MAX), u32::MAX);
     }
 }

@@ -12,6 +12,7 @@ import {
 } from '../../../api/dict';
 import type { DictItem, DictType } from '../../../api/types';
 import { dictCache } from '../../../hooks/useDict';
+import { useDownload } from '../../../hooks/useDownload';
 import Auth from '../../../auth/Auth';
 import ImportButton from '../import/ImportButton';
 import { useI18n } from '../../../i18n';
@@ -38,6 +39,8 @@ export default function DictPage() {
   const [selected, setSelected] = useState<DictType | null>(null);
   const [typeModal, setTypeModal] = useState(false);
   const [editingType, setEditingType] = useState<DictType | null>(null);
+  const [savingType, setSavingType] = useState(false);
+  const { busy: downloading, run: runDownload } = useDownload();
 
   // 右栏：选中类型的字典项
   const [itemQuery, setItemQuery] = useState<DictItemQuery>({ page: 1, size: 10 });
@@ -46,6 +49,7 @@ export default function DictPage() {
   const [itemLoading, setItemLoading] = useState(false);
   const [itemModal, setItemModal] = useState(false);
   const [editingItem, setEditingItem] = useState<DictItem | null>(null);
+  const [savingItem, setSavingItem] = useState(false);
 
   const loadTypes = useCallback(async (q: DictTypeQuery) => {
     setTypeLoading(true);
@@ -94,18 +98,31 @@ export default function DictPage() {
   };
 
   const submitType = async () => {
-    const v = await typeForm.validateFields();
-    if (editingType) {
-      const rest = { name: v.name, status: v.status, remark: v.remark };
-      await dictApi.update(editingType.id, rest);
-      message.success(t('common.saved'));
-      setSelected((s) => (s && s.id === editingType.id ? { ...s, ...rest } : s));
-    } else {
-      await dictApi.create(v);
-      message.success(t('common.created'));
+    if (savingType) return;
+    let v: DictTypeForm;
+    try {
+      v = await typeForm.validateFields();
+    } catch {
+      return;
     }
-    setTypeModal(false);
-    void loadTypes(typeQuery);
+    setSavingType(true);
+    try {
+      if (editingType) {
+        const rest = { name: v.name, status: v.status, remark: v.remark };
+        await dictApi.update(editingType.id, rest);
+        message.success(t('common.saved'));
+        setSelected((s) => (s && s.id === editingType.id ? { ...s, ...rest } : s));
+      } else {
+        await dictApi.create(v);
+        message.success(t('common.created'));
+      }
+      setTypeModal(false);
+      void loadTypes(typeQuery);
+    } catch {
+      // 拦截器已提示，保留弹窗可重试
+    } finally {
+      setSavingType(false);
+    }
   };
 
   const removeType = async (row: DictType) => {
@@ -135,17 +152,30 @@ export default function DictPage() {
   };
 
   const submitItem = async () => {
-    const v = await itemForm.validateFields();
-    if (editingItem) {
-      await dictApi.itemUpdate(editingItem.id, v);
-      message.success(t('common.saved'));
-    } else {
-      await dictApi.itemCreate(v);
-      message.success(t('common.created'));
+    if (savingItem) return;
+    let v: DictItemForm;
+    try {
+      v = await itemForm.validateFields();
+    } catch {
+      return;
     }
-    dictCache.delete(v.type_code); // 别处下拉若已缓存该 code，丢弃旧选项
-    setItemModal(false);
-    void loadItems(itemQuery);
+    setSavingItem(true);
+    try {
+      if (editingItem) {
+        await dictApi.itemUpdate(editingItem.id, v);
+        message.success(t('common.saved'));
+      } else {
+        await dictApi.itemCreate(v);
+        message.success(t('common.created'));
+      }
+      dictCache.delete(v.type_code); // 别处下拉若已缓存该 code，丢弃旧选项
+      setItemModal(false);
+      void loadItems(itemQuery);
+    } catch {
+      // 拦截器已提示，保留弹窗可重试
+    } finally {
+      setSavingItem(false);
+    }
   };
 
   const typeColumns: ColumnsType<DictType> = [
@@ -274,7 +304,9 @@ export default function DictPage() {
               </Auth>
               <Button
                 icon={<DownloadOutlined />}
-                onClick={() => void dictApi.itemExport(itemQuery)}
+                loading={downloading === 'dict-export'}
+                disabled={downloading !== null}
+                onClick={() => void runDownload('dict-export', () => dictApi.itemExport(itemQuery))}
               >
                 {t('common.export')}
               </Button>
@@ -308,6 +340,7 @@ export default function DictPage() {
         open={typeModal}
         onCancel={() => setTypeModal(false)}
         onOk={() => void submitType()}
+        confirmLoading={savingType}
         destroyOnHidden
         width={520}
       >
@@ -337,6 +370,7 @@ export default function DictPage() {
         open={itemModal}
         onCancel={() => setItemModal(false)}
         onOk={() => void submitItem()}
+        confirmLoading={savingItem}
         destroyOnHidden
         width={520}
       >

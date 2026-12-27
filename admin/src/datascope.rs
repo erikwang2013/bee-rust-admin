@@ -98,8 +98,15 @@ fn dept_covered(scope: &DataScope, dept_id: i64) -> bool {
 
 /// 单条记录的作用域闸门（B5）：目标管理员必须在操作者范围内 ——
 /// 与列表同一个口径（`DataScope::condition`），否则「列表里看不见的人，详情/编辑
-/// 接口照样改得到」。超管的 `scope.all` 恒为真，自然放行。
+/// 接口照样改得到」。超管操作者直接放行；非超管连范围内的超管也不能动。
 pub async fn ensure_admin_in_scope(auth: &Auth, db: &Pool, target: &Admin) -> Result<(), ApiError> {
+    if auth.is_super {
+        return Ok(());
+    }
+    if target.is_super == 1 {
+        // 保持既有 403 文案/错误码（scope.out_of_range）：附件等读路径也复用这里
+        return Err(ApiError::Forbidden("超出你的数据权限范围".into()));
+    }
     let scope = resolve(auth, db).await?;
     if dept_covered(&scope, target.dept_id) || (scope.self_only && target.id == scope.me) {
         return Ok(());

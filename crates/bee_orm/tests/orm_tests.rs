@@ -90,9 +90,15 @@ fn test_filter_comparisons() {
 #[test]
 fn test_filter_contains_parametrised() {
     let qs = User::query().filter_contains("name", "o'neil").unwrap();
-    assert_eq!(qs.to_sql(), "SELECT * FROM users WHERE name LIKE ?");
+    assert_eq!(qs.to_sql(), "SELECT * FROM users WHERE name LIKE ? ESCAPE '!'");
     assert_eq!(qs.params(), &[Value::from("%o'neil%")]);
     assert!(!qs.to_sql().contains("o'neil"));
+}
+
+#[test]
+fn test_filter_contains_escapes_wildcards() {
+    let qs = User::query().filter_contains("name", "50%_!").unwrap();
+    assert_eq!(qs.params(), &[Value::from("%50!%!_!!%")]);
 }
 
 #[test]

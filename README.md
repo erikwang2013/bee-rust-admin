@@ -151,9 +151,7 @@ INI 配置），前端是 Vite 8 + React 19 + Ant Design 6 单页应用，两者
 | **站点信息** | 登录页与侧边栏底部一行：版本号（构建时注入，发布产物显示真实 tag、本地构建显示 `dev`）、版权、项目地址（链到仓库）—— 版权文字 / 项目地址 / 是否显示都读系统配置的公开键，报障带上版本号最省事 |
 
 文档站收录 97 个接口条目（95 个业务条目 + `/api/v1/health` 探活 + `/api/v1/version` 版本；
-公告列表/未读在 v1、v2 各有一条），路径与字段的完整定义见
-[设计文档 §5.3](docs/superpowers/specs/2026-10-05-bee-rust-admin-design.md)，
-字典 / 定时任务 / 通知公告 / i18n 的契约另见 [C 组设计](docs/superpowers/plans/2026-10-06-bra-v1.5-c-modules.md)。
+公告列表/未读在 v1、v2 各有一条）。
 
 **API 版本**：版本号在路径前缀上，`/api/v1` 是既有契约，`/api/v2` 是当前公告契约；
 **破坏性变更只进新版本**，已发布版本不删字段、不改字段含义（新增字段除外）。
@@ -208,13 +206,10 @@ docs/
   faq.md                ★ 常见问题与运维（usage 第 5 章单独成册：排障、备份恢复、清理明文备份）
   release-checklist.md  ★ 发布 / 升级检查清单（逐条打勾）
   release.md            发版怎么发（scripts/release.sh 用法、产物口径、发完怎么验）
-  ponytail-debt.md      有意搁置台账（源码里 ponytail: 注释的汇总视图）
   scaffold.md           模块脚手架用法（生成物必先自编译过才落盘）
   diagrams/             本 README 引用的 4 张 SVG 图
   pet/                  项目宠物「阿守」的五态 SVG + 渲染器（node render.mjs）
   social/               社交预览图 1280×640（仓库 Settings → Social preview 上传那份 PNG）
-  superpowers/specs/    设计文档（数据模型、接口清单、数据权限规则）
-  superpowers/plans/    实施计划（ORM 执行层、后端、前端）
 install.sh              ★ 一键安装脚本（拉发布产物 / 源码构建 → 生成配置 → 装 systemd + nginx → 自检）
 scripts/
   lib/                  install.sh 的分步实现（install-*.sh 与共用函数；缺了 install.sh 直接报错）
@@ -249,7 +244,7 @@ docker-compose.tls.yml  HTTPS 叠加（certs/ + TLS nginx 模板）
 | 组件 | 版本 |
 |---|---|
 | Rust | 1.99+（edition 2024） |
-| bee-rust | 1.6.2（本仓 `crates/` 同步；保留本地路由/配置补丁） |
+| bee-rust | 1.7.0（本仓 `crates/` 同步；保留本地路由/配置补丁） |
 | MySQL | 8.0+（开发于 8.4，utf8mb4） |
 | Node / pnpm | Node 22.12+ / pnpm 10+ |
 | nginx | 任意近期版本（仅生产部署需要） |
@@ -469,10 +464,14 @@ cargo test -p bee_admin --bins
 # 注意：会先 DROP 测试库所有表再重建，只对测试库执行
 BEE_ADMIN_DB_DSN='mysql://user:pass@127.0.0.1:3306/bee_admin_test' \
   cargo test -p bee_admin -- --nocapture
+
+# 不连库只跑单测 / 显式跳过集成用例（CI 单测步骤也显式设置这个变量）
+BEE_ADMIN_SKIP_DB=1 cargo test -p bee_admin
 ```
 
 `BEE_ADMIN_DB_DSN` 会覆盖配置里的 `[db] dsn`（便于测试注入凭据），因此测试库账号不必写进仓库；
 集成测试带**生产库护栏**——DSN 指向的库名不以 `_test` 结尾时直接拒绝执行。
+未设置 `BEE_ADMIN_DB_DSN` 时集成测试默认直接失败并提示（不再静默跳过）；仅做单测或不连库时需显式设置 `BEE_ADMIN_SKIP_DB=1`。
 
 ### 部署
 

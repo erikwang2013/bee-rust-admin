@@ -29,6 +29,9 @@ export const common = {
   'common.no_permission': '没有权限',
   'common.export_failed': '导出失败',
   'common.mascot_alt': '阿守',
+  'common.session_expired': '会话已过期，请重新登录',
+  'common.load_failed': '加载失败',
+  'common.retry': '重试',
 
   // ---- 表单校验（前端本地规则，与后端错误码无关）----
   'validate.required': '请输入{field}',

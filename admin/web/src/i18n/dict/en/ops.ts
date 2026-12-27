@@ -118,6 +118,8 @@ export const ops = {
   'export.new': 'New export',
   'export.download': 'Download',
   'export.all': 'Full',
+  'export.task_status': 'Task status',
+  'export.log_status': 'Record status',
   'export.kind.audit_log': 'Audit log',
   'export.kind.login_log': 'Login log',
   'export.status.pending': 'Pending',

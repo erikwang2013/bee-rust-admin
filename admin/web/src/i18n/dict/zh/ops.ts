@@ -118,6 +118,8 @@ export const ops = {
   'export.new': '发起导出',
   'export.download': '下载',
   'export.all': '全量',
+  'export.task_status': '任务状态',
+  'export.log_status': '记录状态',
   'export.kind.audit_log': '操作日志',
   'export.kind.login_log': '登录记录',
   'export.status.pending': '待处理',

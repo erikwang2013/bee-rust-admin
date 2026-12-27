@@ -95,7 +95,13 @@ export default function NoticeBell() {
     <>
       <Popover content={content} title={t('notice.unread_title', { n: data.total })} trigger="click" placement="bottomRight">
         <Badge count={data.total} size="small" overflowCount={99} offset={[-2, 2]}>
-          <BellOutlined style={{ fontSize: 18, cursor: 'pointer' }} />
+          <Button
+            type="text"
+            size="small"
+            aria-label={t('notice.unread_title', { n: data.total })}
+            icon={<BellOutlined style={{ fontSize: 18 }} />}
+            style={{ padding: 0, width: 28, height: 28 }}
+          />
         </Badge>
       </Popover>
       <Modal

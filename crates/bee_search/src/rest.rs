@@ -21,7 +21,29 @@ impl RestEngine {
     pub(crate) fn new(base_url: impl Into<String>, name: &'static str) -> Self {
         Self { client: http_client(), base_url: base_url.into(), name }
     }
+
+    async fn search_with_scroll(
+        &self,
+        index: &str,
+        query: SearchQuery,
+        keep_alive: Option<&str>,
+    ) -> Result<SearchResult, SearchError> {
+        let mut req = self.client.post(endpoint(&self.base_url, &[index, "_search"])?).json(&query);
+        if let Some(keep_alive) = keep_alive {
+            req = req.query(&[("scroll", keep_alive)]);
+        }
+        let res = req.send().await.map_err(conn_err)?;
+        if !res.status().is_success() {
+            return Err(http_error(res, self.name, "search").await);
+        }
+        let payload: serde_json::Value = res.json().await.map_err(query_err)?;
+        Ok(parse_hits(&payload))
+    }
 }
+
+/// Keep-alive sent with each `_search/scroll` page (Elasticsearch closes a
+/// scroll cursor that is not extended).
+const SCROLL_KEEP_ALIVE: &str = "1m";
 
 #[async_trait]
 impl SearchEngine for RestEngine {
@@ -128,25 +150,23 @@ impl SearchEngine for RestEngine {
     }
 
     async fn search(&self, index: &str, query: SearchQuery) -> Result<SearchResult, SearchError> {
-        let res = self
-            .client
-            .post(endpoint(&self.base_url, &[index, "_search"])?)
-            .json(&query)
-            .send()
-            .await
-            .map_err(conn_err)?;
-        if !res.status().is_success() {
-            return Err(http_error(res, self.name, "search").await);
-        }
-        let payload: serde_json::Value = res.json().await.map_err(query_err)?;
-        Ok(parse_hits(&payload))
+        self.search_with_scroll(index, query, None).await
+    }
+
+    async fn search_scroll(
+        &self,
+        index: &str,
+        query: SearchQuery,
+        keep_alive: &str,
+    ) -> Result<SearchResult, SearchError> {
+        self.search_with_scroll(index, query, Some(keep_alive)).await
     }
 
     async fn scroll(&self, handle: ScrollHandle) -> Result<SearchResult, SearchError> {
         let res = self
             .client
             .post(endpoint(&self.base_url, &["_search", "scroll"])?)
-            .json(&serde_json::json!({ "scroll_id": handle }))
+            .json(&serde_json::json!({ "scroll": SCROLL_KEEP_ALIVE, "scroll_id": handle }))
             .send()
             .await
             .map_err(conn_err)?;
@@ -207,5 +227,6 @@ fn parse_hits(payload: &serde_json::Value) -> SearchResult {
         })
         .unwrap_or_default();
     let aggregations = payload.get("aggregations").cloned();
-    SearchResult { total, hits, aggregations }
+    let scroll_id = payload.get("_scroll_id").and_then(|v| v.as_str()).map(String::from);
+    SearchResult { total, hits, aggregations, scroll_id }
 }

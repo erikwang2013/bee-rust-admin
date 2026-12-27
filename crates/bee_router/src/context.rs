@@ -18,6 +18,41 @@ pub enum RouterError {
     Internal(String),
 }
 
+/// `SameSite` attribute of the session cookie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameSite {
+    Lax,
+    Strict,
+    None,
+}
+
+impl SameSite {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            SameSite::Lax => "Lax",
+            SameSite::Strict => "Strict",
+            SameSite::None => "None",
+        }
+    }
+}
+
+/// Attributes written on the session `Set-Cookie` header by
+/// [`Context::dispatch`]. `HttpOnly` is always set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieOptions {
+    pub path: String,
+    pub same_site: SameSite,
+    /// Add the `Secure` attribute. Browsers then only send the cookie over
+    /// HTTPS; set it when the app is served over TLS.
+    pub secure: bool,
+}
+
+impl Default for CookieOptions {
+    fn default() -> Self {
+        Self { path: "/".into(), same_site: SameSite::Lax, secure: false }
+    }
+}
+
 pub struct Context {
     pub request: Request<Body>,
     session: Session,
@@ -26,6 +61,7 @@ pub struct Context {
     response_headers: HashMap<String, String>,
     response_body: Vec<u8>,
     aborted: bool,
+    pub(crate) cookie_options: CookieOptions,
 }
 
 impl Context {
@@ -38,7 +74,14 @@ impl Context {
             response_headers: HashMap::new(),
             response_body: Vec::new(),
             aborted: false,
+            cookie_options: CookieOptions::default(),
         }
+    }
+
+    /// Override the attributes written on the session `Set-Cookie` header.
+    pub fn with_cookie_options(mut self, options: CookieOptions) -> Self {
+        self.cookie_options = options;
+        self
     }
 
     pub fn json<T: serde::Serialize>(&mut self, data: &T) -> Result<(), RouterError> {
@@ -139,8 +182,12 @@ impl Context {
 }
 
 /// Accept only http(s) absolute URLs and same-origin relative paths
-/// (protocol-relative `//host` is rejected to prevent open redirects).
+/// (protocol-relative `//host` is rejected to prevent open redirects; a
+/// backslash is rejected too because browsers treat `/\host` as `//host`).
 fn is_safe_redirect_url(url: &str) -> bool {
+    if url.contains('\\') {
+        return false;
+    }
     let lower = url.to_ascii_lowercase();
     let absolute = lower.starts_with("http://") || lower.starts_with("https://");
     let relative = url.starts_with('/') && !url.starts_with("//");
@@ -225,5 +272,8 @@ mod tests {
         assert!(ctx.redirect("javascript:alert(1)").is_err());
         // protocol-relative open redirect
         assert!(ctx.redirect("//evil.com").is_err());
+        // backslash normalized to `/` by browsers → protocol-relative
+        assert!(ctx.redirect("/\\evil.com").is_err());
+        assert!(ctx.redirect("https://example.com\\@evil.com").is_err());
     }
 }

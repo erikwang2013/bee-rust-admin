@@ -23,6 +23,13 @@ pub struct Session {
     ttl: Duration,
 }
 
+/// Cache key for a session id. The id comes from the client's cookie, so it
+/// must stay in its own namespace: a raw id could otherwise point at any
+/// application or response-cache entry in the shared cache.
+fn cache_key(id: &str) -> String {
+    format!("bee:sess:{id}")
+}
+
 impl Session {
     /// Create a new session with a random UUID v4.
     pub fn new(cache: Arc<dyn Cache>, ttl: Duration) -> Self {
@@ -35,7 +42,7 @@ impl Session {
         id: &str,
         ttl: Duration,
     ) -> Result<Self, SessionError> {
-        let bytes = cache.get(id).await?.ok_or(CacheError::NotFound)?;
+        let bytes = cache.get(&cache_key(id)).await?.ok_or(CacheError::NotFound)?;
 
         let data: HashMap<String, String> = serde_json::from_slice(&bytes)
             .map_err(|e| SessionError::DeserializeError(e.to_string()))?;
@@ -85,7 +92,7 @@ impl Session {
             .map_err(|e| SessionError::SerializeError(e.to_string()))?;
         // Sub-second TTLs would truncate to 0 and expire immediately.
         let ttl_secs = self.ttl.as_secs().max(1);
-        self.cache.set(&self.id, json, Some(ttl_secs)).await.map_err(SessionError::from)
+        self.cache.set(&cache_key(&self.id), json, Some(ttl_secs)).await.map_err(SessionError::from)
     }
 
     /// Refresh session data from the cache backend.
@@ -137,5 +144,16 @@ mod tests {
 
         let theme: Option<String> = loaded.get("theme").unwrap();
         assert_eq!(theme, Some("dark".to_string()));
+    }
+
+    #[tokio::test]
+    async fn raw_cache_entry_under_the_session_id_is_not_a_session() {
+        let cache: Arc<dyn Cache> = Arc::new(MemoryCache::new());
+        let id = "6f3c1c4e-5e05-4f4c-9a51-2f1b0a6b2a10";
+        // A forged entry stored under the bare id (a response-cache or app key)
+        // must not be readable as the session with that id.
+        cache.set(id, br#"{"user":"evil"}"#.to_vec(), Some(60)).await.unwrap();
+        let err = Session::load(cache, id, Duration::from_secs(3600)).await.err().unwrap();
+        assert!(matches!(err, SessionError::CacheError(CacheError::NotFound)));
     }
 }

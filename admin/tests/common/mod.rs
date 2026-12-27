@@ -39,8 +39,14 @@ pub fn dsn() -> Option<String> {
             Some(v)
         }
         _ => {
-            eprintln!("跳过：未设置 BEE_ADMIN_DB_DSN");
-            None
+            if std::env::var("BEE_ADMIN_SKIP_DB").ok().as_deref() == Some("1") {
+                eprintln!("跳过：BEE_ADMIN_SKIP_DB=1");
+                return None;
+            }
+            panic!(
+                "未设置 BEE_ADMIN_DB_DSN：集成测试需要指向 *_test 库的 MySQL DSN；\
+                 确实只想跳过请显式设置 BEE_ADMIN_SKIP_DB=1"
+            );
         }
     }
 }
@@ -157,6 +163,33 @@ pub async fn reset_db(dsn: &str) {
         "sys_config",
     ] {
         sqlx::query(&format!("DROP TABLE IF EXISTS {t}")).execute(&pool).await.unwrap();
+    }
+}
+
+/// 等通知事件任务全部结束：`emit` 在响应返回前已同步计入 in-flight，等 `/metrics`
+/// 的 `notify_inflight` 归零即可确定没有仍在飞的事件（替代固定 sleep）。
+pub async fn wait_notify_idle(base: &str) {
+    let c = reqwest::Client::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let text = c
+            .get(format!("{base}/metrics"))
+            .send()
+            .await
+            .expect("读 /metrics 失败")
+            .text()
+            .await
+            .expect("读 /metrics 响应失败");
+        let n: usize = text
+            .lines()
+            .find_map(|l| l.strip_prefix("notify_inflight "))
+            .and_then(|v| v.trim().parse().ok())
+            .expect("metrics 缺 notify_inflight");
+        if n == 0 {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "等通知事件收尾超时（notify_inflight={n}）");
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 

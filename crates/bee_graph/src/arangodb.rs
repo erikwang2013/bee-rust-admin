@@ -18,20 +18,41 @@ pub struct ArangoDB {
     client: Client,
     base_url: String,
     vertex_collection: String,
+    auth: Option<(String, String)>,
 }
 
 impl ArangoDB {
+    /// No credentials: works only against a server with authentication
+    /// disabled. Use [`ArangoDB::with_basic_auth`] for a standard server.
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             client: http_client(),
             base_url: base_url.into(),
             vertex_collection: "vertices".into(),
+            auth: None,
         }
     }
 
     pub fn with_vertex_collection(mut self, name: &str) -> Self {
         self.vertex_collection = name.to_string();
         self
+    }
+
+    /// Send HTTP Basic auth (`Authorization: Basic …`) on every request.
+    pub fn with_basic_auth(
+        mut self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        self.auth = Some((username.into(), password.into()));
+        self
+    }
+
+    fn request(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.auth {
+            Some((username, password)) => req.basic_auth(username, Some(password)),
+            None => req,
+        }
     }
 
     fn vertex_url(&self, id: &str) -> Result<String, GraphError> {
@@ -49,7 +70,7 @@ impl ArangoDB {
         req: reqwest::RequestBuilder,
         op: &str,
     ) -> Result<serde_json::Value, GraphError> {
-        let res = req.send().await.map_err(conn_err)?;
+        let res = self.request(req).send().await.map_err(conn_err)?;
         if !res.status().is_success() {
             return Err(http_error(res, "arangodb", op).await);
         }
@@ -74,7 +95,8 @@ impl GraphDB for ArangoDB {
     }
 
     async fn get_vertex(&self, id: &VertexId) -> Result<Option<Vertex>, GraphError> {
-        let res = self.client.get(self.vertex_url(id)?).send().await.map_err(conn_err)?;
+        let res =
+            self.request(self.client.get(self.vertex_url(id)?)).send().await.map_err(conn_err)?;
         if res.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -91,10 +113,12 @@ impl GraphDB for ArangoDB {
         properties: Properties,
     ) -> Result<Vertex, GraphError> {
         let res = self
-            .client
-            .patch(self.vertex_url(id)?)
-            .query(&[("returnNew", "true")])
-            .json(&properties)
+            .request(
+                self.client
+                    .patch(self.vertex_url(id)?)
+                    .query(&[("returnNew", "true")])
+                    .json(&properties),
+            )
             .send()
             .await
             .map_err(conn_err)?;
@@ -109,7 +133,11 @@ impl GraphDB for ArangoDB {
     }
 
     async fn delete_vertex(&self, id: &VertexId) -> Result<(), GraphError> {
-        let res = self.client.delete(self.vertex_url(id)?).send().await.map_err(conn_err)?;
+        let res = self
+            .request(self.client.delete(self.vertex_url(id)?))
+            .send()
+            .await
+            .map_err(conn_err)?;
         if res.status() == StatusCode::NOT_FOUND {
             return Err(GraphError::VertexNotFound(id.clone()));
         }
@@ -372,5 +400,26 @@ mod tests {
         let db = ArangoDB::new(base);
         let err = db.update_vertex(&"nope".into(), Properties::new()).await.unwrap_err();
         assert!(matches!(err, GraphError::VertexNotFound(_)));
+    }
+
+    #[tokio::test]
+    async fn basic_auth_is_sent_when_configured() {
+        let base = mock(vec![(
+            "/_api/document/vertices",
+            post(|req: Request<Body>| async move {
+                assert_eq!(
+                    req.headers().get("authorization").and_then(|v| v.to_str().ok()),
+                    Some("Basic dXNlcjpwYXNz")
+                );
+                (
+                    StatusCode::CREATED,
+                    axum::Json(serde_json::json!({"_key": "v1", "_id": "vertices/v1"})),
+                )
+            }),
+        )])
+        .await;
+        let db = ArangoDB::new(base).with_basic_auth("user", "pass");
+        let v = Vertex { id: "v1".into(), label: "Person".into(), properties: Properties::new() };
+        db.add_vertex(v).await.unwrap();
     }
 }

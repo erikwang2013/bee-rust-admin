@@ -17,6 +17,7 @@ pub struct QuerySet<T: Model> {
     filters: Vec<String>,
     params: Vec<Value>,
     order_clauses: Vec<String>,
+    order_error: Option<String>,
     limit_val: Option<usize>,
     offset_val: Option<usize>,
     /// `(column, active flag value)` from `T::soft_delete_column()`.
@@ -32,6 +33,7 @@ impl<T: Model> QuerySet<T> {
             filters: Vec::new(),
             params: Vec::new(),
             order_clauses: Vec::new(),
+            order_error: None,
             limit_val: None,
             offset_val: None,
             soft_filter: T::soft_delete_column().map(|column| (column, Value::Bool(false))),
@@ -85,8 +87,10 @@ impl<T: Model> QuerySet<T> {
         Ok(self)
     }
 
-    /// Add a parameterised substring condition: `field LIKE ?`, with the value
-    /// wrapped in `%...%` wildcards.
+    /// Add a parameterised substring condition: `field LIKE ? ESCAPE '!'`, with
+    /// the value wrapped in `%...%` wildcards. LIKE wildcards (`%`, `_`) and
+    /// the escape character (`!`) inside `value` are escaped so user text
+    /// matches literally.
     pub fn filter_contains(
         mut self,
         field: impl Into<String>,
@@ -94,8 +98,9 @@ impl<T: Model> QuerySet<T> {
     ) -> Result<Self> {
         let field = field.into();
         validate_field(&field)?;
-        self.filters.push(format!("{field} LIKE ?"));
-        self.params.push(format!("%{}%", value.into()).into());
+        self.filters.push(format!("{field} LIKE ? ESCAPE '!'"));
+        let escaped = value.into().replace('!', "!!").replace('%', "!%").replace('_', "!_");
+        self.params.push(format!("%{escaped}%").into());
         Ok(self)
     }
 
@@ -138,8 +143,18 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Add an ORDER BY clause (e.g. `"id DESC"`).
+    ///
+    /// The clause is validated as one or more comma-separated
+    /// `<column> [ASC|DESC]` items, with the same identifier rule as the
+    /// parameterised filters. An invalid clause is not spliced into SQL; every
+    /// execution method returns [`OrmError::InvalidField`] instead.
     pub fn order_by(mut self, clause: impl Into<String>) -> Self {
-        self.order_clauses.push(clause.into());
+        let clause = clause.into();
+        if let Err(message) = validate_order_clause(&clause) {
+            self.order_error.get_or_insert(message);
+            return self;
+        }
+        self.order_clauses.push(clause);
         self
     }
 
@@ -176,13 +191,15 @@ impl<T: Model> QuerySet<T> {
     /// Run the SELECT and return the raw rows (`all` decodes them).
     pub(crate) async fn rows<D: Db + ?Sized>(&self, db: &D) -> Result<Vec<Row>> {
         let table = self.table_for(db)?;
-        db.query(&self.select_sql_for(&table, None), &self.active_params()).await
+        let (sql, params) = self.select_sql(&table, None, true);
+        db.query(&sql, &params).await
     }
 
     /// `LIMIT 1`; decodes the first row, if any. Overrides any earlier `limit()`.
     pub async fn one<D: Db + ?Sized>(&self, db: &D) -> Result<Option<T>> {
         let table = self.table_for(db)?;
-        let rows = db.query(&self.select_sql_for(&table, Some(1)), &self.active_params()).await?;
+        let (sql, params) = self.select_sql(&table, Some(1), true);
+        let rows = db.query(&sql, &params).await?;
         rows.first().map(T::from_row).transpose()
     }
 
@@ -340,12 +357,28 @@ impl<T: Model> QuerySet<T> {
 
     /// The logical table name resolved to its physical name for execution.
     fn table_for<D: Db + ?Sized>(&self, db: &D) -> Result<String> {
+        if let Some(message) = &self.order_error {
+            return Err(OrmError::InvalidField(message.clone()));
+        }
         db.resolve_table(&self.table)
     }
 
-    /// Build the SELECT statement against `table`; `limit_override` wins over
-    /// `limit()`.
+    /// Build the SELECT statement against `table` with literal LIMIT/OFFSET
+    /// (`to_sql` debugging output; `limit_override` wins over `limit()`).
     fn select_sql_for(&self, table: &str, limit_override: Option<usize>) -> String {
+        self.select_sql(table, limit_override, false).0
+    }
+
+    /// Build the SELECT statement for execution. With `bind_paging` the
+    /// LIMIT/OFFSET numbers are bound as `?` parameters (after the WHERE
+    /// params), so the SQL text is identical for every page and a backend's
+    /// prepared-statement cache stays bounded.
+    fn select_sql(
+        &self,
+        table: &str,
+        limit_override: Option<usize>,
+        bind_paging: bool,
+    ) -> (String, Vec<Value>) {
         let limit = limit_override.or(self.limit_val);
         let capacity = 16
             + table.len()
@@ -353,6 +386,7 @@ impl<T: Model> QuerySet<T> {
             + self.order_clauses.iter().map(|o| o.len() + 2).sum::<usize>()
             + 20;
         let mut sql = String::with_capacity(capacity);
+        let mut params = self.active_params();
 
         sql.push_str("SELECT * FROM ");
         sql.push_str(table);
@@ -364,14 +398,24 @@ impl<T: Model> QuerySet<T> {
         }
 
         if let Some(limit) = limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
+            if bind_paging {
+                sql.push_str(" LIMIT ?");
+                params.push(Value::Int(i64::try_from(limit).unwrap_or(i64::MAX)));
+            } else {
+                sql.push_str(&format!(" LIMIT {limit}"));
+            }
         }
 
         if let Some(offset) = self.offset_val {
-            sql.push_str(&format!(" OFFSET {offset}"));
+            if bind_paging {
+                sql.push_str(" OFFSET ?");
+                params.push(Value::Int(i64::try_from(offset).unwrap_or(i64::MAX)));
+            } else {
+                sql.push_str(&format!(" OFFSET {offset}"));
+            }
         }
 
-        sql
+        (sql, params)
     }
 
     /// The active soft-delete term as `(column, flag_value)`, when the model
@@ -422,6 +466,27 @@ fn validate_field(field: &str) -> Result<()> {
     let valid = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
     if valid { Ok(()) } else { Err(OrmError::InvalidField(field.to_string())) }
+}
+
+/// `column [ASC|DESC]` items separated by commas — the only ORDER BY shapes
+/// `order_by` splices into SQL.
+fn validate_order_clause(clause: &str) -> std::result::Result<(), String> {
+    for part in clause.split(',') {
+        let tokens: Vec<&str> = part.split_whitespace().collect();
+        let valid = match tokens.as_slice() {
+            [field] => validate_field(field).is_ok(),
+            [field, direction] => {
+                validate_field(field).is_ok()
+                    && (direction.eq_ignore_ascii_case("asc")
+                        || direction.eq_ignore_ascii_case("desc"))
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(format!("order_by: invalid clause `{clause}`"));
+        }
+    }
+    Ok(())
 }
 
 /// Numbers pass through; strings parse (pg returns NUMERIC as a string).

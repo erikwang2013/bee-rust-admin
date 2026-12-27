@@ -22,8 +22,6 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use deadpool_redis::sentinel::{Config, SentinelNodeConnectionInfo, SentinelServerType, TlsMode};
-use deadpool_redis::{Runtime, Timeouts};
 
 use crate::CacheError;
 use crate::redis_cache::{RedisOptions, RedisPoolStatus, conn_err, to_pool_status};
@@ -88,8 +86,14 @@ impl RedisSentinelCache {
         sentinels: &[&str],
         options: RedisOptions,
     ) -> Result<Self, CacheError> {
-        let pool = connect_pool(master_name, sentinels, options.max_size, options.response_timeout)
-            .await?;
+        let pool = crate::shared::redis::sentinel::build_pool(
+            master_name,
+            sentinels,
+            options.max_size,
+            options.response_timeout,
+        )
+        .await
+        .map_err(CacheError::ConnectionError)?;
         Ok(Self { backend: SentinelBackend { pool, response_timeout: options.response_timeout } })
     }
 
@@ -107,56 +111,13 @@ impl RedisSentinelCache {
     }
 }
 
-/// Build a Sentinel-backed pool and prove the master serves a command, so a
-/// bad URL or an unreachable master fails at construction.
-async fn connect_pool(
-    master_name: &str,
-    sentinels: &[&str],
-    max_size: usize,
-    response_timeout: Duration,
-) -> Result<deadpool_redis::sentinel::Pool, CacheError> {
-    let urls = sentinels.iter().map(|url| url.to_string()).collect::<Vec<_>>();
-    let pool = Config::from_urls(urls, master_name.to_string(), SentinelServerType::Master)
-        .with_node_connection_info(master_node_info(sentinels))
-        .builder()
-        .map_err(conn_err)?
-        .max_size(max_size.max(1))
-        .timeouts(Timeouts {
-            wait: Some(Duration::from_secs(30)),
-            create: Some(Duration::from_secs(5)),
-            recycle: Some(Duration::from_secs(5)),
-        })
-        .runtime(Runtime::Tokio1)
-        .build()
-        .map_err(conn_err)?;
-    let mut conn = pool.get().await.map_err(conn_err)?;
-    conn.set_response_timeout(response_timeout);
-    redis::cmd("PING").query_async::<String>(&mut conn).await.map_err(conn_err)?;
-    Ok(pool)
-}
-
-/// Master connection settings lifted from the first Sentinel URL. `deadpool-redis`
-/// passes ACL credentials, database, protocol, and TLS to the resolved master
-/// only through `SentinelNodeConnectionInfo`.
-fn master_node_info(sentinels: &[&str]) -> Option<SentinelNodeConnectionInfo> {
-    let info = sentinels.first()?.parse::<redis::ConnectionInfo>().ok()?;
-    let tls_mode = match info.addr() {
-        redis::ConnectionAddr::TcpTls { insecure, .. } => {
-            Some(if *insecure { TlsMode::Insecure } else { TlsMode::Secure })
-        }
-        _ => None,
-    };
-    Some(SentinelNodeConnectionInfo {
-        tls_mode,
-        redis_connection_info: Some(info.redis_settings().clone().into()),
-    })
-}
-
 impl_cache_for_ha!(RedisSentinelCache);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deadpool_redis::Runtime;
+    use deadpool_redis::sentinel::{Config, SentinelServerType};
 
     fn config() -> Config {
         Config::from_urls(
@@ -171,24 +132,6 @@ mod tests {
         let config = config();
         assert_eq!(config.master_name, "mymaster");
         assert_eq!(config.urls.as_deref(), Some(&["redis://127.0.0.1:26379".to_string()][..]));
-    }
-
-    #[test]
-    fn the_first_sentinel_url_supplies_the_master_settings() {
-        let info = master_node_info(&["rediss://user:pass@127.0.0.1:26379/2"])
-            .expect("a Sentinel URL yields master connection info");
-        assert!(matches!(info.tls_mode, Some(TlsMode::Secure)));
-        let redis = info.redis_connection_info.expect("redis settings");
-        assert_eq!(redis.username.as_deref(), Some("user"));
-        assert_eq!(redis.password.as_deref(), Some("pass"));
-        assert_eq!(redis.db, 2);
-    }
-
-    #[test]
-    fn a_plain_sentinel_url_keeps_the_master_plaintext() {
-        let info = master_node_info(&["redis://127.0.0.1:26379"]).expect("connection info");
-        assert!(info.tls_mode.is_none());
-        assert!(master_node_info(&[]).is_none());
     }
 
     #[test]

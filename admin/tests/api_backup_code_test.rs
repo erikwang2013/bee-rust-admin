@@ -453,4 +453,5 @@ async fn totp_backup_codes_generate_login_regenerate_and_lock() {
     .await;
     assert_eq!(st, 429, "解绑端点也受同一个桶限制: {v}");
     assert_eq!(v["err"], "auth.throttled", "{v}");
+
 }

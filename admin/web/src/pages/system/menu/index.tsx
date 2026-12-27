@@ -24,6 +24,7 @@ export default function MenuPage() {
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Menu | null>(null);
+  const [saving, setSaving] = useState(false);
   const type = Form.useWatch('type', form) ?? 'C';
 
   const load = useCallback(async () => {
@@ -55,7 +56,13 @@ export default function MenuPage() {
   };
 
   const submit = async () => {
-    const v = await form.validateFields();
+    if (saving) return;
+    let v: MenuForm;
+    try {
+      v = await form.validateFields();
+    } catch {
+      return;
+    }
     const data: MenuForm = {
       ...v,
       parent_id: v.parent_id ?? '',
@@ -63,15 +70,22 @@ export default function MenuPage() {
       ...(v.type === 'M' ? { component: '', perm: '' } : {}),
       ...(v.type === 'F' ? { path: '', component: '', icon: '' } : {}),
     };
-    if (editing) {
-      await menuApi.update(editing.id, data);
-      message.success(t('common.saved'));
-    } else {
-      await menuApi.create(data);
-      message.success(t('common.created'));
+    setSaving(true);
+    try {
+      if (editing) {
+        await menuApi.update(editing.id, data);
+        message.success(t('common.saved'));
+      } else {
+        await menuApi.create(data);
+        message.success(t('common.created'));
+      }
+      setModalOpen(false);
+      void load();
+    } catch {
+      // 拦截器已提示，保留弹窗可重试
+    } finally {
+      setSaving(false);
     }
-    setModalOpen(false);
-    void load();
   };
 
   const columns: ColumnsType<Menu> = [
@@ -136,6 +150,7 @@ export default function MenuPage() {
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
         onOk={() => void submit()}
+        confirmLoading={saving}
         destroyOnHidden
         width={560}
       >

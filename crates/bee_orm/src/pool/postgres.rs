@@ -8,10 +8,11 @@
 //!
 //! `CheckedConn::query` / `execute` run through `prepare_cached`: prepared
 //! statements are cached per connection, keyed by (SQL text, parameter types).
-//! The cache is **unbounded** — it grows with the number of distinct
-//! statements the connection ever sees, and entries are never evicted
-//! automatically. If DDL invalidates cached plans, clear it with
-//! `pool.manager().statement_caches.clear()`.
+//! `QuerySet` binds `LIMIT` / `OFFSET` as parameters, so paging does not grow
+//! the cache. Truly dynamic SQL (a varying `filter_in` list length, a raw
+//! `filter` string, hand-written SQL) still adds an entry per distinct text —
+//! the cache itself has no eviction. If DDL invalidates cached plans, clear
+//! it with `pool.manager().statement_caches.clear()`.
 //!
 //! # Transactions
 //!
@@ -216,7 +217,7 @@ impl CheckedConn {
     pub async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
         let statement = self.client().prepare_cached(&pg_sql(sql)).await.map_err(query_err)?;
         let rows = self.client().query(&statement, &bind(params)).await.map_err(query_err)?;
-        Ok(rows.iter().map(row_to_json).collect())
+        rows.iter().map(row_to_json).collect()
     }
 
     pub async fn execute(&self, sql: &str, params: &[Value]) -> Result<u64> {
@@ -287,20 +288,21 @@ fn pg_sql(sql: &str) -> String {
     out
 }
 
-fn row_to_json(row: &tokio_postgres::Row) -> Row {
+fn row_to_json(row: &tokio_postgres::Row) -> Result<Row> {
     let mut out = Row::new();
     for (i, col) in row.columns().iter().enumerate() {
-        out.insert(col.name().to_string(), value(row, i));
+        out.insert(col.name().to_string(), value(row, i)?);
     }
-    out
+    Ok(out)
 }
 
-/// ponytail: decodes the common column types; array columns and the
-/// timestamp-without-time-zone relatives still come back as null. Date/time
-/// and numeric decode with the `chrono` / `rust_decimal` features on, and
-/// fall back to the `_` arm's null when they are off (unchanged behavior).
-fn value(row: &tokio_postgres::Row, i: usize) -> Json {
-    match row.columns()[i].type_().name() {
+/// Decodes one cell. Unsupported column types (arrays, uuid, inet, time,
+/// enums, …) and failed decodes are errors, never silently `Json::Null` — a
+/// `null` cell must mean SQL NULL. Date/time and numeric decode with the
+/// `chrono` / `rust_decimal` features on.
+fn value(row: &tokio_postgres::Row, i: usize) -> Result<Json> {
+    let column = &row.columns()[i];
+    match column.type_().name() {
         "bool" => opt::<bool>(row.try_get(i)),
         "int2" => opt::<i16>(row.try_get(i)),
         "int4" => opt::<i32>(row.try_get(i)),
@@ -317,25 +319,33 @@ fn value(row: &tokio_postgres::Row, i: usize) -> Json {
         "timestamptz" => serde_opt::<chrono::DateTime<chrono::Utc>>(row.try_get(i)),
         #[cfg(feature = "rust_decimal")]
         "numeric" => serde_opt::<rust_decimal::Decimal>(row.try_get(i)),
-        // text, varchar, char(n), name, enums-as-text …
-        _ => opt::<String>(row.try_get(i)),
+        // text, varchar, char(n), name, unknown …
+        "text" | "varchar" | "bpchar" | "name" | "unknown" => opt::<String>(row.try_get(i)),
+        other => Err(OrmError::QueryError(format!(
+            "postgres: unsupported column type `{other}` for column `{}`",
+            column.name()
+        ))),
     }
 }
 
-fn opt<T: Into<Json>>(v: std::result::Result<Option<T>, tokio_postgres::Error>) -> Json {
-    v.ok().flatten().map(Into::into).unwrap_or(Json::Null)
+fn opt<T: Into<Json>>(v: std::result::Result<Option<T>, tokio_postgres::Error>) -> Result<Json> {
+    match v {
+        Ok(Some(value)) => Ok(value.into()),
+        Ok(None) => Ok(Json::Null),
+        Err(e) => Err(query_err(e)),
+    }
 }
 
 /// [`opt`] for the serde-typed cells (chrono / rust_decimal): the cell is the
-/// value's serde JSON form, which `decode` parses back symmetrically. A
-/// driver read failure reads as `Json::Null`, like a failed [`opt`].
+/// value's serde JSON form, which `decode` parses back symmetrically.
 #[cfg(any(feature = "chrono", feature = "rust_decimal"))]
 fn serde_opt<T: serde::Serialize>(
     v: std::result::Result<Option<T>, tokio_postgres::Error>,
-) -> Json {
+) -> Result<Json> {
     match v {
-        Ok(Some(value)) => serde_json::to_value(value).unwrap_or(Json::Null),
-        _ => Json::Null,
+        Ok(Some(value)) => serde_json::to_value(value).map_err(query_err),
+        Ok(None) => Ok(Json::Null),
+        Err(e) => Err(query_err(e)),
     }
 }
 
@@ -349,13 +359,13 @@ fn serde_opt<T: serde::Serialize>(
 /// the remaining scalars pass through as-is. A `String`-typed field over a
 /// `json` column therefore sees the quoted form; declare the field
 /// `serde_json::Value` (the `SqlType::Json` spelling).
-fn json_pass(v: std::result::Result<Option<Json>, tokio_postgres::Error>) -> Json {
+fn json_pass(v: std::result::Result<Option<Json>, tokio_postgres::Error>) -> Result<Json> {
     match v {
-        Ok(Some(Json::String(s))) => Json::String(Json::String(s).to_string()),
-        Ok(Some(Json::Null)) => Json::String("null".to_string()),
-        Ok(Some(other)) => other,
-        // SQL NULL — and, as in `opt`, a failed read.
-        _ => Json::Null,
+        Ok(Some(Json::String(s))) => Ok(Json::String(Json::String(s).to_string())),
+        Ok(Some(Json::Null)) => Ok(Json::String("null".to_string())),
+        Ok(Some(other)) => Ok(other),
+        Ok(None) => Ok(Json::Null),
+        Err(e) => Err(query_err(e)),
     }
 }
 

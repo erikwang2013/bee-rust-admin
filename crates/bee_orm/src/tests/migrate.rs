@@ -190,3 +190,114 @@ async fn existing_columns_queries_bind_the_table_name() {
         assert_eq!(calls.len(), 5);
     }
 }
+
+fn indexed_columns() -> Vec<Row> {
+    ["id", "code", "email"]
+        .iter()
+        .map(|name| row_of(&[("name", serde_json::json!(name))]))
+        .collect()
+}
+
+#[tokio::test]
+async fn create_table_creates_declared_indexes_per_dialect() {
+    for (dialect, create, if_not_exists) in [
+        (
+            Dialect::Sqlite,
+            "CREATE TABLE IF NOT EXISTS indexed_items",
+            "CREATE UNIQUE INDEX IF NOT EXISTS indexed_items_code_uniq \
+             ON indexed_items (code)",
+        ),
+        (
+            Dialect::Postgres,
+            "CREATE TABLE IF NOT EXISTS indexed_items",
+            "CREATE UNIQUE INDEX IF NOT EXISTS indexed_items_code_uniq \
+             ON indexed_items (code)",
+        ),
+    ] {
+        let db = Mock { rows: indexed_columns(), ..Mock::with_dialect(dialect) };
+        migrate::create_table::<Indexed, _>(&db).await.unwrap();
+        let sqls: Vec<String> = db.calls().into_iter().map(|(sql, _)| sql).collect();
+        assert!(sqls[0].starts_with(create), "{sqls:?}");
+        assert!(sqls.contains(&if_not_exists.to_string()), "{sqls:?}");
+        assert!(
+            sqls.contains(
+                &"CREATE INDEX IF NOT EXISTS indexed_items_email_idx \
+                  ON indexed_items (email)"
+                    .to_string()
+            ),
+            "{sqls:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn indexes_on_missing_columns_are_skipped_until_the_column_exists() {
+    let db = Mock {
+        rows: vec![row_of(&[("name", serde_json::json!("id"))])],
+        ..Mock::with_dialect(Dialect::Sqlite)
+    };
+    migrate::create_table::<Indexed, _>(&db).await.unwrap();
+    let sqls: Vec<String> = db.calls().into_iter().map(|(sql, _)| sql).collect();
+    assert!(!sqls.iter().any(|sql| sql.contains("CREATE") && sql.contains("INDEX")), "{sqls:?}");
+}
+
+struct MysqlIndexDb {
+    calls: Calls,
+    index_exists: bool,
+}
+
+#[async_trait::async_trait]
+impl Db for MysqlIndexDb {
+    async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
+        self.calls.lock().unwrap().push((sql.to_string(), params.to_vec()));
+        if sql.contains("information_schema.columns") {
+            Ok(indexed_columns())
+        } else if sql.contains("information_schema.statistics") && self.index_exists {
+            Ok(vec![row_of(&[("name", serde_json::json!("a_name"))])])
+        } else {
+            Ok(vec![])
+        }
+    }
+
+    async fn execute(&self, sql: &str, params: &[Value]) -> Result<u64> {
+        self.calls.lock().unwrap().push((sql.to_string(), params.to_vec()));
+        Ok(1)
+    }
+
+    fn dialect(&self) -> Option<Dialect> {
+        Some(Dialect::Mysql)
+    }
+}
+
+#[tokio::test]
+async fn mysql_checks_information_schema_before_creating_an_index() {
+    let db = MysqlIndexDb { calls: Calls::default(), index_exists: false };
+    migrate::create_table::<Indexed, _>(&db).await.unwrap();
+    let calls = db.calls.lock().unwrap().clone();
+    let sqls: Vec<&str> = calls.iter().map(|(sql, _)| sql.as_str()).collect();
+    assert!(
+        sqls.contains(&"CREATE UNIQUE INDEX indexed_items_code_uniq ON indexed_items (code)"),
+        "{sqls:?}"
+    );
+    assert!(
+        sqls.contains(&"CREATE INDEX indexed_items_email_idx ON indexed_items (email)"),
+        "{sqls:?}"
+    );
+    let lookup =
+        calls.iter().find(|(sql, _)| sql.contains("information_schema.statistics")).unwrap();
+    assert_eq!(
+        lookup.1,
+        vec![Value::Text("indexed_items".into()), Value::Text("indexed_items_code_uniq".into())]
+    );
+
+    // Existing indexes are left alone: MySQL has no CREATE INDEX IF NOT EXISTS.
+    let db = MysqlIndexDb { calls: Calls::default(), index_exists: true };
+    migrate::create_table::<Indexed, _>(&db).await.unwrap();
+    let sqls: Vec<String> = db.calls.lock().unwrap().iter().map(|(sql, _)| sql.clone()).collect();
+    assert!(
+        !sqls
+            .iter()
+            .any(|sql| sql.starts_with("CREATE UNIQUE INDEX") || sql.starts_with("CREATE INDEX")),
+        "{sqls:?}"
+    );
+}

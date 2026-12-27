@@ -177,9 +177,9 @@ pub async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
     }
 }
 
-/// 让还在飞的重试都跑完再断言「恰好 N 次」——重试间隔 500ms，给足一倍余量。
-pub async fn settle() {
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+/// 等还在飞的事件任务跑完再断言「恰好 N 次」（见 common::wait_notify_idle）。
+pub async fn settle(base: &str) {
+    crate::common::wait_notify_idle(base).await;
 }
 
 /// 发一条公告（`status = 1` 才是发布）。

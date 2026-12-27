@@ -24,7 +24,12 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
 COPY admin/Cargo.toml ./admin/Cargo.toml
+# build.rs 注入 BEE_ADMIN_VERSION（src/main.rs 用 env! 读它）：漏了这份源码构建会编译失败
+COPY admin/build.rs ./admin/build.rs
 COPY admin/src ./admin/src
+# admin 的 dev-dependency（集成测试用的 sqlx MySQL 替身）：workspace 成员 + 路径依赖，
+# cargo 解析清单时需要它（release 构建不会编译 dev-dependency）
+COPY admin/tests-support ./admin/tests-support
 # workspace 的 members 里包含示例 crate，cargo 解析清单时需要它（不会编译它）
 COPY examples ./examples
 # 说明：这里刻意不用 BuildKit 的 RUN --mount=type=cache（CI 上会更快，但旧版

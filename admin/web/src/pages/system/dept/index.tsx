@@ -20,6 +20,7 @@ export default function DeptPage() {
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Dept | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -50,17 +51,30 @@ export default function DeptPage() {
   };
 
   const submit = async () => {
-    const v = await form.validateFields();
-    const data: DeptForm = { ...v, parent_id: v.parent_id ?? '' };
-    if (editing) {
-      await deptApi.update(editing.id, data);
-      message.success(t('common.saved'));
-    } else {
-      await deptApi.create(data);
-      message.success(t('common.created'));
+    if (saving) return;
+    let v: DeptForm;
+    try {
+      v = await form.validateFields();
+    } catch {
+      return;
     }
-    setModalOpen(false);
-    void load();
+    const data: DeptForm = { ...v, parent_id: v.parent_id ?? '' };
+    setSaving(true);
+    try {
+      if (editing) {
+        await deptApi.update(editing.id, data);
+        message.success(t('common.saved'));
+      } else {
+        await deptApi.create(data);
+        message.success(t('common.created'));
+      }
+      setModalOpen(false);
+      void load();
+    } catch {
+      // 拦截器已提示，保留弹窗可重试
+    } finally {
+      setSaving(false);
+    }
   };
 
   const columns: ColumnsType<Dept> = [
@@ -122,6 +136,7 @@ export default function DeptPage() {
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
         onOk={() => void submit()}
+        confirmLoading={saving}
         destroyOnHidden
         width={520}
       >

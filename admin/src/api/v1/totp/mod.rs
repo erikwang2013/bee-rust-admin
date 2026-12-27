@@ -14,7 +14,6 @@ use crate::totp;
 use crate::util::{now, now_unix};
 use axum::Json;
 use axum::extract::{Path, State};
-use bee_orm::Model;
 use security_rust::throttle::{MemoryThrottleStore, Throttle, ThrottleConfig, ThrottleDecision};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -207,28 +206,39 @@ pub async fn disable(
     // 重试又因未绑定而早退，旧码就永远删不掉了。
     let mut conn = state.db.get().await.map_err(ApiError::from)?;
     conn.begin().await.map_err(ApiError::from)?;
-    let result = async {
+    let result: Result<(), ApiError> = async {
         // 一次性账本跟着密钥一起清（S1）：留着的话，重新绑定后旧步号的高水位还在，
-        // 会把新密钥早期的码误判成重放
-        conn.execute(
-            "UPDATE admin SET totp_enabled = 0, totp_secret = '', totp_last_step = NULL, \
-             updated_at = ? WHERE id = ?",
-            &[bee_orm::Value::from(now()), bee_orm::Value::from(auth.admin.id)],
-        )
-        .await?;
+        // 会把新密钥早期的码误判成重放。条件带上读快照的状态与密文：并发 disable /
+        // 重新绑定会让这次提交落空，不能拿旧快照删掉新状态。
+        let affected = conn
+            .execute(
+                "UPDATE admin SET totp_enabled = 0, totp_secret = '', totp_last_step = NULL, \
+                 updated_at = ? WHERE id = ? AND totp_enabled = 1 AND totp_secret = ?",
+                &[
+                    bee_orm::Value::from(now()),
+                    bee_orm::Value::from(auth.admin.id),
+                    bee_orm::Value::from(&auth.admin.totp_secret),
+                ],
+            )
+            .await
+            .map_err(ApiError::from)?;
+        if affected == 0 {
+            return Err(ApiError::BadRequest("动态验证码状态已变更，请刷新后重试".into()));
+        }
         conn.execute(
             "DELETE FROM admin_backup_code WHERE admin_id = ?",
             &[bee_orm::Value::from(auth.admin.id)],
         )
-        .await?;
-        Ok::<(), bee_orm::OrmError>(())
+        .await
+        .map_err(ApiError::from)?;
+        Ok(())
     }
     .await;
     match result {
         Ok(()) => conn.commit().await.map_err(ApiError::from)?,
         Err(e) => {
             let _ = conn.rollback().await;
-            return Err(e.into());
+            return Err(e);
         }
     }
     Ok(ok(Value::Null))
@@ -319,15 +329,37 @@ pub async fn backup_codes(
     let ids: Vec<i64> = (0..codes.len()).map(|_| state.next_id()).collect::<Result<_, _>>()?;
     let created = now();
 
-    // 删旧 + 插新在同一事务里：生成到一半失败不能把用户仅剩的备用码清空
+    // 删旧 + 插新在同一事务里：生成到一半失败不能把用户仅剩的备用码清空。
+    // 先对 admin 行 FOR UPDATE 锁住并复核状态/密钥快照：与 disable 串行，
+    // 防止在 totp_enabled=0 之后还留下一批「旧码」。
     let mut conn = state.db.get().await.map_err(ApiError::from)?;
     conn.begin().await.map_err(ApiError::from)?;
-    let result = async {
+    let result: Result<(), ApiError> = async {
+        let rows = conn
+            .query(
+                "SELECT totp_enabled, totp_secret FROM admin WHERE id = ? FOR UPDATE",
+                &[bee_orm::Value::from(auth.admin.id)],
+            )
+            .await
+            .map_err(ApiError::from)?;
+        let current = rows.first();
+        let state_ok = current
+            .and_then(|r| r.get("totp_enabled"))
+            .and_then(|v| v.as_i64())
+            == Some(1)
+            && current
+                .and_then(|r| r.get("totp_secret"))
+                .and_then(|v| v.as_str())
+                == Some(auth.admin.totp_secret.as_str());
+        if !state_ok {
+            return Err(ApiError::BadRequest("动态验证码状态已变更，请刷新后重试".into()));
+        }
         conn.execute(
             "DELETE FROM admin_backup_code WHERE admin_id = ?",
             &[bee_orm::Value::from(auth.admin.id)],
         )
-        .await?;
+        .await
+        .map_err(ApiError::from)?;
         for (id, code) in ids.iter().zip(&codes) {
             conn.execute(
                 "INSERT INTO admin_backup_code (id, admin_id, code_hash, used_at, created_at) \
@@ -339,16 +371,17 @@ pub async fn backup_codes(
                     bee_orm::Value::from(created),
                 ],
             )
-            .await?;
+            .await
+            .map_err(ApiError::from)?;
         }
-        Ok::<(), bee_orm::OrmError>(())
+        Ok(())
     }
     .await;
     match result {
         Ok(()) => conn.commit().await.map_err(ApiError::from)?,
         Err(e) => {
             let _ = conn.rollback().await;
-            return Err(e.into());
+            return Err(e);
         }
     }
     Ok(ok(json!({ "codes": codes })))
@@ -408,21 +441,23 @@ pub async fn kick(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let id = hid::dec(&id)?;
-    let found = AdminLoginDevice::query()
-        .filter_eq("id", id)
-        .map_err(ApiError::from)?
-        .one(&state.db)
+    // 单条条件窄更新：不整行写回，避免与并发登录刷新 ip/last_active_at 互相覆盖；
+    // 条件带 admin_id 与 status=1 —— 不是自己的设备当不存在（404）：拿 403 等于
+    // 告诉别人「这个 id 是真的」；已踢过的行同样 404。
+    let affected = state
+        .db
+        .execute(
+            "UPDATE admin_login_device SET status = 0 \
+             WHERE id = ? AND admin_id = ? AND status = 1",
+            &[bee_orm::Value::from(id), bee_orm::Value::from(auth.admin.id)],
+        )
         .await
         .map_err(ApiError::from)?;
-    // 不是自己的设备当不存在（404）：拿 403 等于告诉别人「这个 id 是真的」。
-    // 已踢过的行同样 404 —— 列表里也看不到它了，别再给第二条反馈。
-    let Some(mut d) = found.filter(|d| d.admin_id == auth.admin.id && d.status == 1) else {
+    if affected == 0 {
         return Err(ApiError::NotFound);
-    };
-    d.status = 0;
-    d.update(&state.db).await.map_err(ApiError::from)?;
+    }
     // 本进程的闸门缓存立即失效：踢出后下一次请求就 401（别的实例最迟 30 秒，
     // 见 auth::forget_device 的注释）
-    crate::auth::forget_device(d.admin_id, d.id);
+    crate::auth::forget_device(auth.admin.id, id);
     Ok(ok(Value::Null))
 }

@@ -162,8 +162,7 @@ pub fn run_server(watch: bool) -> CliResult {
         let new_snapshot = source_snapshot()?;
         if new_snapshot != snapshot {
             println!("source changed, restarting...");
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_server(&mut child);
             child = spawn_cargo_run()?;
             snapshot = new_snapshot;
         }
@@ -201,11 +200,33 @@ pub fn pack(target: &str) -> CliResult {
     Ok(())
 }
 
+/// Start `cargo run` in its own process group on Unix, so the whole group
+/// (cargo plus the app binary it spawns) can be stopped together.
 fn spawn_cargo_run() -> Result<Child, String> {
-    Command::new("cargo")
-        .arg("run")
-        .spawn()
-        .map_err(|e| format!("failed to start `cargo run`: {e}"))
+    let mut cmd = Command::new("cargo");
+    cmd.arg("run");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn().map_err(|e| format!("failed to start `cargo run`: {e}"))
+}
+
+/// Stop the `cargo run` child and everything it spawned: the app binary is a
+/// grandchild of this process and would otherwise keep running (and keep the
+/// port bound) after cargo dies.
+fn kill_server(child: &mut Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: sends SIGKILL to the child's own process group (created by
+        // `process_group(0)` in `spawn_cargo_run`).
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn child_wait(mut child: Child) -> CliResult {
@@ -494,5 +515,40 @@ mod tests {
         assert_eq!(pascal_case("user"), "User");
         assert_eq!(pascal_case("blog_post"), "BlogPost");
         assert_eq!(pascal_case("API"), "API");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_server_stops_the_whole_process_group() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = temp_dir("killpg");
+        let pid_file = dir.join("child.pid");
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(format!("sleep 30 & echo $! > {}; wait", pid_file.display()));
+        cmd.process_group(0);
+        let mut child = cmd.spawn().unwrap();
+
+        for _ in 0..250 {
+            if pid_file.exists() && !fs::read_to_string(&pid_file).unwrap().trim().is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let grandchild: i32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+
+        kill_server(&mut child);
+
+        let mut dead = false;
+        for _ in 0..250 {
+            // SAFETY: signal 0 only probes whether the pid exists.
+            if unsafe { libc::kill(grandchild, 0) } != 0 {
+                dead = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(dead, "grandchild {grandchild} survived the process-group kill");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -3,6 +3,8 @@ export const shell = {
   // ---- 布局 / 顶栏 ----
   'layout.app_name': 'BRA 管理后台',
   'layout.logout': '退出登录',
+  'layout.user_menu': '用户菜单',
+  'layout.menu_toggle': '切换侧边栏',
   'layout.theme_toggle': '切换明暗主题',
   'layout.lang_toggle': '切换语言',
   'layout.lang_zh': '简体中文',

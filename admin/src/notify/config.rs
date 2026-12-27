@@ -102,36 +102,77 @@ pub async fn save(state: &AppState, cfg: &NotifyConfig) -> Result<(), ApiError> 
         (KEY_SMTP_ENCRYPTION, cfg.smtp_encryption.clone()),
         (KEY_EMAIL_NOTICE_ENABLED, bool_str(cfg.email_notice_enabled)),
     ];
-    for (key, value) in pairs {
-        let row = SysConfig::query()
-            .filter_eq("config_key", key)
-            .map_err(ApiError::from)?
-            .one(&state.db)
-            .await
-            .map_err(ApiError::from)?;
-        match row {
-            Some(mut c) => {
-                if c.value == value {
-                    continue; // 值没变就不写：updated_at 留着，审计也好读
+    let mut conn = state.db.get().await.map_err(ApiError::from)?;
+    conn.begin().await.map_err(ApiError::from)?;
+    let result: Result<(), ApiError> = async {
+        for (key, value) in pairs {
+            let rows = conn
+                .query(
+                    "SELECT id, value FROM sys_config WHERE config_key = ?",
+                    &[bee_orm::Value::from(key)],
+                )
+                .await
+                .map_err(ApiError::from)?;
+            match rows.first() {
+                Some(row) => {
+                    if row.get("value").and_then(|v| v.as_str()) == Some(value.as_str()) {
+                        continue; // 值没变就不写：updated_at 留着，审计也好读
+                    }
+                    let id = row.get("id").and_then(|v| v.as_i64()).ok_or_else(|| {
+                        ApiError::internal("sys_config 行缺 id")
+                    })?;
+                    conn.execute(
+                        "UPDATE sys_config SET value = ?, updated_at = ? WHERE id = ?",
+                        &[
+                            bee_orm::Value::from(value),
+                            bee_orm::Value::from(now()),
+                            bee_orm::Value::from(id),
+                        ],
+                    )
+                    .await
+                    .map_err(ApiError::from)?;
                 }
-                c.value = value;
-                c.updated_at = now();
-                c.update(&state.db).await.map_err(ApiError::from)?;
+                None => {
+                    let c = SysConfig {
+                        id: state.next_id()?,
+                        key: key.to_string(),
+                        value,
+                        value_type: "string".into(),
+                        group: "notify".into(),
+                        is_public: 0, // 内部地址与口令，绝不进免登录的 /configs/public
+                        remark: "由「通知设置」页维护".into(),
+                        created_at: now(),
+                        updated_at: now(),
+                    };
+                    conn.execute(
+                        "INSERT INTO sys_config (id, config_key, value, value_type, group_name, \
+                         is_public, remark, created_at, updated_at) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        &[
+                            bee_orm::Value::from(c.id),
+                            bee_orm::Value::from(c.key),
+                            bee_orm::Value::from(c.value),
+                            bee_orm::Value::from(c.value_type),
+                            bee_orm::Value::from(c.group),
+                            bee_orm::Value::from(c.is_public),
+                            bee_orm::Value::from(c.remark),
+                            bee_orm::Value::from(c.created_at),
+                            bee_orm::Value::from(c.updated_at),
+                        ],
+                    )
+                    .await
+                    .map_err(ApiError::from)?;
+                }
             }
-            None => {
-                let c = SysConfig {
-                    id: state.next_id()?,
-                    key: key.to_string(),
-                    value,
-                    value_type: "string".into(),
-                    group: "notify".into(),
-                    is_public: 0, // 内部地址与口令，绝不进免登录的 /configs/public
-                    remark: "由「通知设置」页维护".into(),
-                    created_at: now(),
-                    updated_at: now(),
-                };
-                c.insert(&state.db).await.map_err(ApiError::from)?;
-            }
+        }
+        Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => conn.commit().await.map_err(ApiError::from)?,
+        Err(e) => {
+            let _ = conn.rollback().await;
+            return Err(e);
         }
     }
     Ok(())

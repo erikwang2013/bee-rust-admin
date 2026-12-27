@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { authApi } from '../api/auth';
-import { TOKEN_KEY } from '../api/client';
+import { TOKEN_KEY, UNAUTHORIZED_EVENT } from '../api/client';
 import type { MenuNode, UserInfo } from '../api/types';
 
 interface AuthState {
@@ -8,6 +8,8 @@ interface AuthState {
   perms: string[];
   menus: MenuNode[];
   ready: boolean;
+  /** 首次加载 profile 失败（非 401，如断网/5xx）：保留 token，由路由守卫显示重试 */
+  loadError: boolean;
   /** 每次 reload 自增，给头像等固定 URL 的资源做缓存失效 */
   version: number;
   logout: () => Promise<void>;
@@ -20,6 +22,11 @@ export function avatarUrl(avatar: string | undefined, version: number) {
   return avatar ? `${avatar}?v=${version}` : '/keeper-head.svg';
 }
 
+/** 只有 401 才算会话失效；断网/5xx 不能删 token 把人踢回登录。 */
+export function isUnauthorized(e: unknown): boolean {
+  return (e as { response?: { status?: number } })?.response?.status === 401;
+}
+
 const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -27,11 +34,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [perms, setPerms] = useState<string[]>([]);
   const [menus, setMenus] = useState<MenuNode[]>([]);
   const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [version, setVersion] = useState(0);
 
   const reload = useCallback(async () => {
     if (!localStorage.getItem(TOKEN_KEY)) {
-      setUser(null); setPerms([]); setMenus([]); setReady(true);
+      setUser(null); setPerms([]); setMenus([]); setLoadError(false); setReady(true);
       return;
     }
     try {
@@ -40,16 +48,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(profile.user);
       setPerms(profile.perms);
       setMenus(tree);
+      setLoadError(false);
       setVersion((v) => v + 1);
-    } catch {
-      localStorage.removeItem(TOKEN_KEY);
-      setUser(null);
+    } catch (e) {
+      if (isUnauthorized(e)) {
+        localStorage.removeItem(TOKEN_KEY);
+        setUser(null); setPerms([]); setMenus([]);
+        setLoadError(false);
+      } else {
+        // 非 401：保留 token 与已有用户；首次加载没用户时由 RequireAuth 显示重试。
+        // 重试期间先保留 loadError，避免 ready=true 且 user=null 时守卫闪跳登录页。
+        setLoadError(true);
+      }
     } finally {
       setReady(true);
     }
   }, []);
 
   useEffect(() => { void reload(); }, [reload]);
+
+  // 拦截器收到 401 时删 token 并广播本事件：清空用户态，RequireAuth 无刷新跳登录
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setUser(null); setPerms([]); setMenus([]); setLoadError(false); setReady(true);
+    };
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
 
   // 登录不在这里：登录页要带验证码凭据（`api/captcha.ts` 的 loginWithCaptcha），
   // 拿到 token 后落 localStorage 再调 reload() 把用户/权限/菜单拉起来。
@@ -58,7 +83,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     try { await authApi.logout(); } catch { /* token 已失效也要能退出 */ }
     localStorage.removeItem(TOKEN_KEY);
-    setUser(null); setPerms([]); setMenus([]);
+    setUser(null); setPerms([]); setMenus([]); setLoadError(false);
   }, []);
 
   const has = useCallback(
@@ -67,8 +92,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo(
-    () => ({ user, perms, menus, ready, version, logout, reload, has }),
-    [user, perms, menus, ready, version, logout, reload, has],
+    () => ({ user, perms, menus, ready, loadError, version, logout, reload, has }),
+    [user, perms, menus, ready, loadError, version, logout, reload, has],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
