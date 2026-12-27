@@ -1,10 +1,12 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Button, Space, Typography, theme } from 'antd';
 import ReloadOutlined from '@ant-design/icons/es/icons/ReloadOutlined';
 import UndoOutlined from '@ant-design/icons/es/icons/UndoOutlined';
 import type { CaptchaAnswer, CaptchaData } from '../../api/types';
 import { useI18n } from '../../i18n';
 import {
+  arrowDelta,
+  clamp,
   clickAnswer,
   rotateAnswer,
   sliderAnswerWithTrail,
@@ -31,11 +33,12 @@ function wrapDeg(deg: number): number {
  * 图形验证码交互区（poster-rust 的三种类型）。
  *
  * 坐标口径见 `./captcha.ts` 的模块注释：图片按**原始像素**交互，界面缩放
- * （窄屏 max-width 生效时）靠 `scale` 换算回去。
+ * （窄屏 max-width 生效时）靠 `scale` 换算回去。三种类型也都支持键盘完成。
  */
 export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
   const { t } = useI18n();
   const { token } = theme.useToken();
+  const kbId = useId();
   const imgRef = useRef<HTMLImageElement>(null);
   const [scale, setScale] = useState(1);
   /** 最新值放 ref：指针抬起要用的值不能等 React 的下一次渲染 */
@@ -48,12 +51,22 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
   const [x, setX] = useState(0);
   const [deg, setDeg] = useState(0);
   const [points, setPoints] = useState<[number, number][]>([]);
+  /** click 的键盘光标（图片像素坐标）；加载后落在图中心 */
+  const [cursor, setCursor] = useState<[number, number] | null>(null);
+  const [focused, setFocused] = useState<'image' | 'piece' | null>(null);
 
   const targets = data.extra.texts ?? [];
   const maxX = (imgRef.current?.naturalWidth ?? 300) - (data.extra.puzzle_w ?? 50);
+  const natural = () => ({
+    width: imgRef.current?.naturalWidth ?? 300,
+    height: imgRef.current?.naturalHeight ?? 200,
+  });
 
   /** 图片的显示尺寸 ÷ 原始尺寸：原尺寸显示时为 1，窄屏被 max-width 压过才小于 1。 */
-  const onLoad = (el: HTMLImageElement) => setScale(el.clientWidth / el.naturalWidth || 1);
+  const onLoad = (el: HTMLImageElement) => {
+    setScale(el.clientWidth / el.naturalWidth || 1);
+    setCursor((c) => c ?? [Math.round(el.naturalWidth / 2), Math.round(el.naturalHeight / 2)]);
+  };
 
   // ── 滑块：拖动拼图块 ────────────────────────────────
   // 拖拽过程顺手录轨迹（起点在按下、末点在抬起，`t` 用 performance.now()）：
@@ -66,7 +79,7 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
     const d = drag.current;
     if (!d) return;
     d.trail.push([e.clientX, e.clientY, performance.now()]);
-    const next = Math.min(Math.max(d.x + (e.clientX - d.px) / scale, 0), Math.max(maxX, 0));
+    const next = clamp(d.x + (e.clientX - d.px) / scale, 0, maxX);
     xRef.current = next;
     setX(next);
   };
@@ -86,6 +99,22 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
         )
       : [];
     onAnswer(sliderAnswerWithTrail(xRef.current, trail));
+  };
+  const onPieceKeyDown = (e: React.KeyboardEvent<HTMLImageElement>) => {
+    const step = e.shiftKey ? 1 : 5;
+    let next: number;
+    if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = Math.max(maxX, 0);
+    else {
+      const d = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : null;
+      if (d === null) return;
+      next = clamp(xRef.current + d, 0, maxX);
+    }
+    e.preventDefault();
+    xRef.current = next;
+    setX(next);
+    // 键盘没有指针轨迹：trajectory 关闭时后端放行，开启时仍要求键盘可操作
+    onAnswer(sliderAnswerWithTrail(next, []));
   };
 
   // ── 旋转：拖动图片 ──────────────────────────────────
@@ -110,20 +139,48 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
     rot.current = null;
     onAnswer(rotateAnswer(degRef.current));
   };
+  const onRotKeyDown = (e: React.KeyboardEvent<HTMLImageElement>) => {
+    const step = e.shiftKey ? 1 : 5;
+    const d = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : null;
+    if (d === null) return;
+    e.preventDefault();
+    const next = wrapDeg(degRef.current + d);
+    degRef.current = next;
+    setDeg(next);
+    onAnswer(rotateAnswer(next));
+  };
 
   // ── 点击：按提示顺序点图 ────────────────────────────
-  const onImageDown = (e: React.PointerEvent<HTMLImageElement>) => {
+  const addPoint = (px: number, py: number) => {
     if (points.length >= targets.length) return; // 点够了就停，多出来的点击会白费一次尝试
-    const im = e.currentTarget;
-    const next: [number, number][] = [
-      ...points,
-      toImagePoint(e.clientX, e.clientY, im.getBoundingClientRect(), {
-        width: im.naturalWidth,
-        height: im.naturalHeight,
-      }),
-    ];
+    const next: [number, number][] = [...points, [px, py]];
     setPoints(next);
     onAnswer(clickAnswer(next, targets.length));
+  };
+  const onImageDown = (e: React.PointerEvent<HTMLImageElement>) => {
+    const im = e.currentTarget;
+    addPoint(...toImagePoint(e.clientX, e.clientY, im.getBoundingClientRect(), {
+      width: im.naturalWidth,
+      height: im.naturalHeight,
+    }));
+  };
+  const onImageKeyDown = (e: React.KeyboardEvent<HTMLImageElement>) => {
+    const { width: w, height: h } = natural();
+    const cur = cursor ?? [w / 2, h / 2];
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      addPoint(cur[0], cur[1]);
+      return;
+    }
+    const step = e.shiftKey ? 4 : 12;
+    const d = arrowDelta(e.key, step);
+    if (d === null) return;
+    e.preventDefault();
+    const horizontal = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+    setCursor([
+      clamp(cur[0] + (horizontal ? d : 0), 0, w),
+      clamp(cur[1] + (horizontal ? 0 : d), 0, h),
+    ]);
   };
 
   const box: React.CSSProperties = {
@@ -138,6 +195,10 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
   };
   // click / slider 的图是背景，指针事件挂它上面；rotate 的图要跟着转，单独一份样式
   const baseImg: React.CSSProperties = { display: 'block', maxWidth: '100%' };
+  const focusOutline = (which: 'image' | 'piece'): React.CSSProperties => ({
+    outline: focused === which ? `2px solid ${token.colorPrimary}` : undefined,
+    outlineOffset: 2,
+  });
 
   const hint =
     data.type === 'click'
@@ -151,6 +212,9 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         {hint}
       </Typography.Text>
+      <span id={kbId} style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
+        {t('login.captcha_keyboard_hint')}
+      </span>
 
       {data.type === 'click' && (
         <Space size={4} wrap style={{ rowGap: 4 }}>
@@ -177,42 +241,74 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
           <img
             ref={imgRef}
             src={data.image}
-            alt=""
+            alt={hint}
             draggable={false}
+            tabIndex={0}
+            role="slider"
+            aria-label={hint}
+            aria-describedby={kbId}
+            aria-valuemin={-180}
+            aria-valuemax={180}
+            aria-valuenow={Math.round(deg)}
             onLoad={(e) => onLoad(e.currentTarget)}
             onPointerDown={onRotDown}
             onPointerMove={onRotMove}
             onPointerUp={onRotUp}
             onPointerCancel={onRotUp}
-            style={{ ...baseImg, transform: `rotate(${deg}deg)`, cursor: 'grab' }}
+            onKeyDown={onRotKeyDown}
+            onFocus={() => setFocused('image')}
+            onBlur={() => setFocused(null)}
+            style={{ ...baseImg, ...focusOutline('image'), transform: `rotate(${deg}deg)`, cursor: 'grab' }}
           />
         ) : (
           <img
             ref={imgRef}
             src={data.image}
-            alt=""
+            alt={hint}
             draggable={false}
+            tabIndex={data.type === 'click' ? 0 : undefined}
+            role={data.type === 'click' ? 'application' : undefined}
+            aria-label={data.type === 'click' ? hint : undefined}
+            aria-describedby={data.type === 'click' ? kbId : undefined}
             onLoad={(e) => onLoad(e.currentTarget)}
             onPointerDown={data.type === 'click' ? onImageDown : undefined}
-            style={{ ...baseImg, cursor: data.type === 'click' ? 'crosshair' : 'default' }}
+            onKeyDown={data.type === 'click' ? onImageKeyDown : undefined}
+            onFocus={data.type === 'click' ? () => setFocused('image') : undefined}
+            onBlur={data.type === 'click' ? () => setFocused(null) : undefined}
+            style={{
+              ...baseImg,
+              ...(data.type === 'click' ? focusOutline('image') : {}),
+              cursor: data.type === 'click' ? 'crosshair' : 'default',
+            }}
           />
         )}
 
         {data.type === 'slider' && data.extra.puzzle && (
           <img
             src={data.extra.puzzle}
-            alt=""
+            alt={hint}
             draggable={false}
+            tabIndex={0}
+            role="slider"
+            aria-label={hint}
+            aria-describedby={kbId}
+            aria-valuemin={0}
+            aria-valuemax={Math.round(Math.max(maxX, 0))}
+            aria-valuenow={Math.round(x)}
             onPointerDown={onPieceDown}
             onPointerMove={onPieceMove}
             onPointerUp={onPieceUp}
             onPointerCancel={onPieceUp}
+            onKeyDown={onPieceKeyDown}
+            onFocus={() => setFocused('piece')}
+            onBlur={() => setFocused(null)}
             style={{
               position: 'absolute',
               left: x * scale,
               top: '50%',
               transform: 'translateY(-50%)',
               cursor: 'ew-resize',
+              ...focusOutline('piece'),
             }}
           />
         )}
@@ -233,11 +329,29 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
                 fontSize: 12,
                 lineHeight: '18px',
                 textAlign: 'center',
+                pointerEvents: 'none',
               }}
             >
               {i + 1}
             </span>
           ))}
+
+        {data.type === 'click' && focused === 'image' && cursor && (
+          <span
+            aria-hidden
+            style={{
+              position: 'absolute',
+              left: cursor[0] * scale - 9,
+              top: cursor[1] * scale - 9,
+              width: 18,
+              height: 18,
+              border: `2px dashed ${token.colorPrimary}`,
+              borderRadius: '50%',
+              boxSizing: 'border-box',
+              pointerEvents: 'none',
+            }}
+          />
+        )}
       </div>
 
       <Space size={8}>

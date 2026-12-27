@@ -86,12 +86,13 @@ export default function LoginPage() {
   };
 
   return (
-    <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: token.colorBgLayout }}>
-      <div style={{ position: 'fixed', top: 16, right: 16, display: 'flex', gap: 12 }}>
+    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: token.colorBgLayout, padding: 16, boxSizing: 'border-box' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
         <LanguageToggle />
         <ThemeToggle />
       </div>
-      <Card style={{ width: 380 }}>
+      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px 0' }}>
+        <Card style={{ width: '100%', maxWidth: 380 }}>
         <div style={{ textAlign: 'center' }}>
           <img src="/keeper.svg" alt={t('common.mascot_alt')} width={132} height={132} />
         </div>
@@ -132,10 +133,9 @@ export default function LoginPage() {
             </Button>
           </Form.Item>
         </Form>
-      </Card>
-      <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0 }}>
-        <SiteInfo />
+        </Card>
       </div>
+      <SiteInfo />
     </div>
   );
 }

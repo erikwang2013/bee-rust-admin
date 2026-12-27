@@ -4,9 +4,9 @@ import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 
 // 全局 toast 换成可断言的桩。`client.ts` 里 `import { message } from 'antd'` 拿到的是同一个
 // 对象，所以这一层断言的就是「拦截器到底弹没弹」。
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
-vi.mock('antd', () => ({ message: { error: toast } }));
+vi.mock('antd', () => ({ message: { error: toast, warning: toast } }));
 
-import { TOKEN_KEY, client, envelopeError, errCodeOf, http, httpV2 } from './client';
+import { TOKEN_KEY, UNAUTHORIZED_EVENT, client, envelopeError, errCodeOf, http, httpV2 } from './client';
 import { importApi } from './import';
 
 describe('errCodeOf', () => {
@@ -112,15 +112,31 @@ describe('响应拦截器 · silent', () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
-  it('silent 只压 toast：401 清 token / 跳登录照旧（静默不等于哑）', async () => {
+  it('401 清 token、提示会话过期并广播事件（不整页跳转，保留当前路由）', async () => {
     const loc = { pathname: '/system/admin', href: '' };
     const removeItem = vi.fn();
+    const dispatchEvent = vi.fn();
     vi.stubGlobal('localStorage', { getItem: () => 'tok', removeItem });
-    vi.stubGlobal('window', { location: loc });
+    vi.stubGlobal('window', { location: loc, dispatchEvent });
     client.defaults.adapter = bomb(401);
     await expect(http.get('/x', undefined, { silent: true })).rejects.toThrow();
     expect(removeItem).toHaveBeenCalledWith(TOKEN_KEY);
-    expect(loc.href).toBe('/login');
+    expect(loc.href).toBe('');
+    expect(toast).toHaveBeenCalledWith('会话已过期，请重新登录');
+    expect(dispatchEvent).toHaveBeenCalledTimes(1);
+    expect(dispatchEvent.mock.calls[0][0].type).toBe(UNAUTHORIZED_EVENT);
+  });
+
+  it('登录页上的 401 只清 token，不再重复提示或广播', async () => {
+    const loc = { pathname: '/login', href: '' };
+    const removeItem = vi.fn();
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal('localStorage', { getItem: () => 'tok', removeItem });
+    vi.stubGlobal('window', { location: loc, dispatchEvent });
+    client.defaults.adapter = bomb(401);
+    await expect(http.get('/x')).rejects.toThrow();
+    expect(removeItem).toHaveBeenCalledWith(TOKEN_KEY);
+    expect(dispatchEvent).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
   });
 });

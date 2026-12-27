@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { App, Button, DatePicker, Input, Popconfirm, Select, Space, Table, Tag } from 'antd';
+import { App, Button, DatePicker, Input, Popconfirm, Select, Space, Table, Tag, Tooltip } from 'antd';
 import DeleteOutlined from '@ant-design/icons/es/icons/DeleteOutlined';
 import DownloadOutlined from '@ant-design/icons/es/icons/DownloadOutlined';
 import ReloadOutlined from '@ant-design/icons/es/icons/ReloadOutlined';
@@ -9,12 +9,14 @@ import { downloadCsv } from '../../../api/download';
 import type { AuditLog } from '../../../api/types';
 import Auth from '../../../auth/Auth';
 import { changesText } from '../../../auditdiff';
+import { useDownload } from '../../../hooks/useDownload';
 import { useI18n } from '../../../i18n';
 import { AUDIT_MODULES as MODULE_KEYS } from './modules';
 
 export default function AuditLogPage() {
   const { message } = App.useApp();
   const { t } = useI18n();
+  const { busy: downloading, run: runDownload } = useDownload();
   const [query, setQuery] = useState<AuditLogQuery>({ page: 1, size: 10 });
   const [rows, setRows] = useState<AuditLog[]>([]);
   const [total, setTotal] = useState(0);
@@ -56,9 +58,13 @@ export default function AuditLogPage() {
     },
     { title: t('field.desc'), dataIndex: 'msg' },
     {
-      // 变更摘要（项 8）：一行「字段: 旧 → 新」，点开看全文（表格里塞 JSON 会撑爆行高）
+      // 变更摘要（项 8）：一行「字段: 旧 → 新」，悬浮/聚焦看全文（表格里塞 JSON 会撑爆行高）
       title: t('field.changes'), dataIndex: 'changes', width: 240, ellipsis: true,
-      render: (_, row) => <span>{changesText(row.changes, t)}</span>,
+      render: (_, row) => {
+        const text = changesText(row.changes, t);
+        const el = <span>{text}</span>;
+        return text ? <Tooltip title={text}>{el}</Tooltip> : el;
+      },
     },
     {
       title: t('field.duration'), dataIndex: 'duration_ms', width: 90,
@@ -96,7 +102,11 @@ export default function AuditLogPage() {
           }))}
         />
         <Button icon={<ReloadOutlined />} onClick={() => void load(query)}>{t('common.refresh')}</Button>
-        <Button icon={<DownloadOutlined />} onClick={() => void downloadCsv('/audit-logs/export', query, 'audit-logs')}>
+        <Button
+          icon={<DownloadOutlined />}
+          loading={downloading === 'audit-export'}
+          onClick={() => void runDownload('audit-export', () => downloadCsv('/audit-logs/export', query, 'audit-logs'))}
+        >
           {t('common.export')}
         </Button>
         <Auth code="system:auditlog:remove">

@@ -217,6 +217,7 @@ pub async fn type_remove(
 ) -> Result<Json<Value>, ApiError> {
     auth.require("system:dict:remove")?;
     let id = hid::dec(&id)?;
+    let _config = crate::config_lock::lock().await;
     let t = DictType::query()
         .filter_eq("id", id)
         .map_err(ApiError::from)?

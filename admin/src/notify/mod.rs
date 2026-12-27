@@ -16,7 +16,7 @@ use crate::models::{Admin, SysConfig};
 use crate::state::AppState;
 use crate::util::now;
 use bee_orm::pool::mysql::Pool;
-use bee_orm::{Model, OrmError};
+use bee_orm::OrmError;
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -35,7 +35,7 @@ mod tests;
 
 pub use config::{NotifyConfig, load, save, validate};
 pub use delivery::notify_retry;
-pub use emit::emit;
+pub use emit::{emit, inflight};
 pub use mail::send_test_mail;
 
 use mail::mail_notice_published;

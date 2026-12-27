@@ -8,11 +8,13 @@ import { loginLogApi, type LoginLogQuery } from '../../../api/loginLog';
 import { downloadCsv } from '../../../api/download';
 import type { LoginLog } from '../../../api/types';
 import Auth from '../../../auth/Auth';
+import { useDownload } from '../../../hooks/useDownload';
 import { useI18n } from '../../../i18n';
 
 export default function LoginLogPage() {
   const { message } = App.useApp();
   const { t } = useI18n();
+  const { busy: downloading, run: runDownload } = useDownload();
   const [query, setQuery] = useState<LoginLogQuery>({ page: 1, size: 10 });
   const [rows, setRows] = useState<LoginLog[]>([]);
   const [total, setTotal] = useState(0);
@@ -75,7 +77,11 @@ export default function LoginLogPage() {
           }))}
         />
         <Button icon={<ReloadOutlined />} onClick={() => void load(query)}>{t('common.refresh')}</Button>
-        <Button icon={<DownloadOutlined />} onClick={() => void downloadCsv('/login-logs/export', query, 'login-logs')}>
+        <Button
+          icon={<DownloadOutlined />}
+          loading={downloading === 'login-export'}
+          onClick={() => void runDownload('login-export', () => downloadCsv('/login-logs/export', query, 'login-logs'))}
+        >
           {t('common.export')}
         </Button>
         <Auth code="system:loginlog:remove">

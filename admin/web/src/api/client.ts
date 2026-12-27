@@ -4,6 +4,8 @@ import { errText, t } from '../i18n';
 import type { ApiResult } from './types';
 
 export const TOKEN_KEY = 'bee_admin_token';
+/** 401 会话失效广播：AuthContext 收到后清用户态，路由守卫无刷新跳 /login 并保留来路。 */
+export const UNAUTHORIZED_EVENT = 'bee-admin:unauthorized';
 
 declare module 'axios' {
   /**
@@ -68,7 +70,8 @@ client.interceptors.response.use(
     if (status === 401) {
       localStorage.removeItem(TOKEN_KEY);
       if (!window.location.pathname.startsWith('/login')) {
-        window.location.href = '/login';
+        message.warning(t('common.session_expired'));
+        window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
       }
     } else if (status === 403) {
       if (!silent) message.error(backendError(err.response?.data, t('common.no_permission')));

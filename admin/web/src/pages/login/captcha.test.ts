@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_TRAIL_POINTS,
+  arrowDelta,
+  clamp,
   clickAnswer,
   rotateAnswer,
   sliderAnswerWithTrail,
@@ -131,5 +133,23 @@ describe('clickAnswer', () => {
   it('数量对上就按点击顺序原样交出', () => {
     const pts: [number, number][] = [[50, 60], [120, 90], [200, 30]];
     expect(clickAnswer(pts, 3)).toEqual({ Click: pts });
+  });
+});
+
+describe('键盘交互数学', () => {
+  it('clamp 夹在区间内；min > max 时以 min 为准', () => {
+    expect(clamp(-5, 0, 10)).toBe(0);
+    expect(clamp(15, 0, 10)).toBe(10);
+    expect(clamp(7, 0, 10)).toBe(7);
+    expect(clamp(5, 20, 10)).toBe(20);
+  });
+
+  it('方向键映射到带符号步进，Home/End/其它键返回 null', () => {
+    expect(arrowDelta('ArrowLeft', 5)).toBe(-5);
+    expect(arrowDelta('ArrowUp', 5)).toBe(-5);
+    expect(arrowDelta('ArrowRight', 5)).toBe(5);
+    expect(arrowDelta('ArrowDown', 12)).toBe(12);
+    expect(arrowDelta('Home', 5)).toBeNull();
+    expect(arrowDelta('Enter', 5)).toBeNull();
   });
 });

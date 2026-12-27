@@ -81,7 +81,13 @@ export default function ConfigPage() {
   };
 
   const submitCreate = async () => {
-    const v = await form.validateFields();
+    if (creating) return;
+    let v: ConfigCreateValues;
+    try {
+      v = await form.validateFields();
+    } catch {
+      return;
+    }
     setCreating(true);
     try {
       // Switch 的布尔归一成后端要的 0/1 整数（类型上 ConfigCreateValues 已强制这一步）
@@ -89,6 +95,8 @@ export default function ConfigPage() {
       message.success(t('common.created'));
       setOpen(false);
       void load();
+    } catch {
+      // 拦截器已提示，保留弹窗可重试
     } finally {
       setCreating(false);
     }
@@ -207,6 +215,7 @@ function GroupCard({
   /** 只提交改动过的项（值与公开开关各自比较）：全量 PUT 会在「只改了 A、B 的服务端值
    *  恰好也变了」时互相覆盖；开关也走部分更新，不用「删了重建」。 */
   const save = async () => {
+    if (saving) return;
     const vals = form.getFieldsValue();
     const changed: { it: SysConfig; patch: ConfigUpdateForm }[] = [];
     for (const it of items) {

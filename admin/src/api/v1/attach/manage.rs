@@ -314,6 +314,8 @@ pub async fn bind(
     AppJson(body): AppJson<BindBody>,
 ) -> Result<Json<Value>, ApiError> {
     auth.require("system:attach:edit")?;
+    // 公告存在性检查 + 附件行更新与公告删除/管理员删除串行，避免留下悬挂引用
+    let _config = crate::config_lock::lock().await;
     let mut row = load(&state, &id).await?;
     // 改关联会把附件变成「公开」（绑到已发布公告上），写路径必须卡数据权限
     ensure_writable(&state, &auth, &row).await?;

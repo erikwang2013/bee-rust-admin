@@ -8,6 +8,7 @@ import { exportApi, type ExportQuery } from '../../../api/export';
 import type { ExportKind, ExportTask } from '../../../api/types';
 import Auth from '../../../auth/Auth';
 import { useAuth } from '../../../auth/AuthContext';
+import { useDownload } from '../../../hooks/useDownload';
 import { useI18n, type I18nKey } from '../../../i18n';
 import { AUDIT_MODULES } from '../auditlog/modules';
 import { sizeText, visibleKind } from './format';
@@ -35,6 +36,7 @@ export default function ExportPage() {
   const { message } = App.useApp();
   const { has } = useAuth();
   const { t } = useI18n();
+  const { busy: downloading, run: runDownload } = useDownload();
   const [query, setQuery] = useState<ExportQuery>({ page: 1, size: 10 });
   const [rows, setRows] = useState<ExportTask[]>([]);
   const [total, setTotal] = useState(0);
@@ -52,13 +54,15 @@ export default function ExportPage() {
   const [params, setParams] = useState<Record<string, unknown>>({});
   const [creating, setCreating] = useState(false);
 
-  /** quiet = 轮询刷新：不闪加载态（每 3 秒盖一层遮罩很难受） */
+  /** quiet = 轮询刷新：不闪加载态（每 3 秒盖一层遮罩很难受），失败也静默等下一轮 */
   const load = useCallback(async (q: ExportQuery, quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      const res = await exportApi.list(q);
+      const res = await exportApi.list(q, quiet);
       setRows(res.list);
       setTotal(res.total);
+    } catch {
+      // 手动刷新/首次加载由拦截器提示；轮询静默失败，下一轮自动重试
     } finally {
       if (!quiet) setLoading(false);
     }
@@ -146,7 +150,8 @@ export default function ExportPage() {
             icon={<DownloadOutlined />}
             // 只有成品能下：没跑完的下了也是一份空文件
             disabled={row.status !== 2}
-            onClick={() => void exportApi.download(row)}
+            loading={downloading === `download:${row.id}`}
+            onClick={() => void runDownload(`download:${row.id}`, () => exportApi.download(row))}
           >
             {t('export.download')}
           </Button>
@@ -169,7 +174,7 @@ export default function ExportPage() {
   return (
     <>
       {pick ? (
-        <Space style={{ marginBottom: 12 }} wrap>
+        <Space key={pick.value} style={{ marginBottom: 12 }} wrap>
           <Select
             value={pick.value}
             style={{ width: 160 }}
@@ -189,7 +194,7 @@ export default function ExportPage() {
             />
           )}
           <Select
-            placeholder={t('field.status')} allowClear style={{ width: 120 }}
+            placeholder={t('export.log_status')} allowClear style={{ width: 120 }}
             options={[{ value: 1, label: t('common.success') }, { value: 0, label: t('common.failed') }]}
             onChange={(v) => setParams((p) => ({ ...p, status: v }))}
           />
@@ -211,7 +216,7 @@ export default function ExportPage() {
       )}
       <Space style={{ marginBottom: 12 }} wrap>
         <Select
-          placeholder={t('field.status')} allowClear style={{ width: 120 }}
+          placeholder={t('export.task_status')} allowClear style={{ width: 120 }}
           options={STATUS.map((s, v) => ({ value: v, label: t(s.key) }))}
           onChange={(v) => setQuery((q) => ({ ...q, status: v, page: 1 }))}
         />

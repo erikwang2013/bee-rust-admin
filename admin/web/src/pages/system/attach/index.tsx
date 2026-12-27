@@ -30,6 +30,7 @@ export default function AttachPage() {
   const [notices, setNotices] = useState<NoticeSummary[]>([]);
   const [target, setTarget] = useState<string | undefined>(undefined);
   const [sort, setSort] = useState(0);
+  const [savingBind, setSavingBind] = useState(false);
 
   const load = useCallback(async (q: AttachQuery) => {
     setLoading(true);
@@ -67,23 +68,35 @@ export default function AttachPage() {
   };
 
   const openBind = async (row: AttachmentRow) => {
+    if (notices.length === 0) {
+      try {
+        // 关联对象目前只有公告：一次拉一页够用（选择器就是个下拉）
+        const res = await noticeApi.list({ page: 1, size: 100 });
+        setNotices(res.list);
+      } catch {
+        // 拦截器已提示，不打开空选项弹窗
+        return;
+      }
+    }
     setBinding(row);
     setTarget(row.entity_id || undefined);
     setSort(row.sort);
-    if (notices.length === 0) {
-      // 关联对象目前只有公告：一次拉一页够用（选择器就是个下拉）
-      const res = await noticeApi.list({ page: 1, size: 100 });
-      setNotices(res.list);
-    }
   };
 
   const submitBind = async () => {
-    if (!binding) return;
-    const id = target ?? '';
-    await attachApi.bind(binding.id, { entity_type: id ? 'notice' : '', entity_id: id, sort });
-    message.success(id ? t('attach.bind_done') : t('attach.unbind_done'));
-    setBinding(null);
-    void load(query);
+    if (!binding || savingBind) return;
+    setSavingBind(true);
+    try {
+      const id = target ?? '';
+      await attachApi.bind(binding.id, { entity_type: id ? 'notice' : '', entity_id: id, sort });
+      message.success(id ? t('attach.bind_done') : t('attach.unbind_done'));
+      setBinding(null);
+      void load(query);
+    } catch {
+      // 拦截器已提示，保留弹窗可重试
+    } finally {
+      setSavingBind(false);
+    }
   };
 
   const remove = async (row: AttachmentRow) => {
@@ -189,6 +202,7 @@ export default function AttachPage() {
         open={binding !== null}
         onCancel={() => setBinding(null)}
         onOk={() => void submitBind()}
+        confirmLoading={savingBind}
         destroyOnHidden
       >
         <Space orientation="vertical" style={{ width: '100%' }}>

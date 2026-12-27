@@ -136,11 +136,6 @@ async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
     }
 }
 
-/// 给「不该发」的断言留出足够时间：真发了的话，本机 SMTP 在毫秒级就会到。
-async fn settle() {
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-}
-
 async fn get_config(c: &reqwest::Client, url: &str, token: &str) -> Value {
     let (st, v) = call(c, Method::GET, url.to_string(), Some(token), None).await;
     assert_eq!(st, 200, "读通知配置: {v}");
@@ -213,7 +208,7 @@ async fn notice_published_mail_fanout_excludes_publisher_and_respects_switch() {
     let (st, v) = publish(&c, &base, &token, "邮件推送验收公告").await;
     assert_eq!(st, 200, "发公告: {v}");
     wait_until("两封公告邮件", || rcpts(&smtp).len() >= 2).await;
-    settle().await;
+    common::wait_notify_idle(&base).await;
     let mut got = rcpts(&smtp);
     got.sort();
     assert_eq!(
@@ -228,7 +223,7 @@ async fn notice_published_mail_fanout_excludes_publisher_and_respects_switch() {
     assert_eq!(st, 200, "{v}");
     let (st, v) = publish(&c, &base, &token, "关掉后不发").await;
     assert_eq!(st, 200, "{v}");
-    settle().await;
+    common::wait_notify_idle(&base).await;
     assert_eq!(rcpts(&smtp).len(), 2, "开关关着就不发: {:?}", rcpts(&smtp));
 
     // ── 6. SMTP 总开关也关着 → 不发（公告邮件寄生在 SMTP 上）
@@ -238,7 +233,7 @@ async fn notice_published_mail_fanout_excludes_publisher_and_respects_switch() {
     assert_eq!(st, 200, "{v}");
     let (st, v) = publish(&c, &base, &token, "SMTP 关着不发").await;
     assert_eq!(st, 200, "{v}");
-    settle().await;
+    common::wait_notify_idle(&base).await;
     assert_eq!(rcpts(&smtp).len(), 2, "SMTP 没启用时不发: {:?}", rcpts(&smtp));
 
     // ── 7. 清空口令（前端「清空口令」= 拿 GET 回包整体回填、只把口令置空）→ 开关保持

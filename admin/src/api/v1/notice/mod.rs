@@ -150,6 +150,7 @@ pub async fn create(
     check_title(&body.title)?;
     check_content(&body.content)?;
     check_status(body.status)?;
+    let _config = crate::config_lock::lock().await;
 
     let n = Notice {
         id: state.next_id()?,
@@ -198,29 +199,57 @@ pub async fn update(
     check_title(&body.title)?;
     check_content(&body.content)?;
     check_status(body.status)?;
+    let _config = crate::config_lock::lock().await;
 
-    let mut n = Notice::query()
+    let n = Notice::query()
         .filter_eq("id", id)
         .map_err(ApiError::from)?
         .one(&state.db)
         .await
         .map_err(ApiError::from)?
         .ok_or(ApiError::NotFound)?;
-
-    // 通知事件（项 6）只在**状态跃迁**时发：草稿→发布发一次，已发布的公告改标题
-    // 再保存不发（否则每改一个字全体 webhook 订阅者都被打一下）。
-    let was_published = n.status == 1;
-    n.title = body.title.trim().to_string();
-    n.content = body.content;
-    n.status = body.status;
-    n.published_at = publish_at(body.status, n.published_at);
-    n.updated_at = now();
-    n.update(&state.db).await.map_err(ApiError::from)?;
-    if !was_published && n.status == 1 {
+    let old_status = n.status;
+    let title = body.title.trim().to_string();
+    let published_at = publish_at(body.status, n.published_at);
+    let updated_at = now();
+    // 只写本接口负责的列，并以读快照里的状态做 CAS：整行 update 会把并发改的状态写回去，
+    // 也会让通知事件重复/漏发。
+    let affected = state
+        .db
+        .execute(
+            "UPDATE notice SET title = ?, content = ?, status = ?, published_at = ?, updated_at = ? \
+             WHERE id = ? AND status = ?",
+            &[
+                DbValue::from(title.clone()),
+                DbValue::from(body.content),
+                DbValue::from(body.status),
+                DbValue::from(published_at),
+                DbValue::from(updated_at),
+                DbValue::from(id),
+                DbValue::from(old_status),
+            ],
+        )
+        .await
+        .map_err(ApiError::from)?;
+    if affected == 0 {
+        // affected_rows 只数真正变化的行：重读区分「无变化」与「状态被并发改了」
+        let current = Notice::query()
+            .filter_eq("id", id)
+            .map_err(ApiError::from)?
+            .one(&state.db)
+            .await
+            .map_err(ApiError::from)?
+            .ok_or(ApiError::NotFound)?;
+        if current.status != old_status {
+            return Err(ApiError::BadRequest("公告状态已被修改，请刷新后重试".into()));
+        }
+    } else if old_status != 1 && body.status == 1 {
+        // 通知事件（项 6）只在**状态跃迁**时发：草稿→发布发一次，已发布的公告改标题
+        // 再保存不发（否则每改一个字全体 webhook 订阅者都被打一下）。
         notify::emit(
             &state,
             notify::EVENT_NOTICE_PUBLISHED,
-            json!({ "id": hid::enc(n.id), "title": n.title }),
+            json!({ "id": hid::enc(id), "title": title }),
             Some(auth.admin.id), // 邮件推送要排除发布者本人
         );
     }
@@ -249,6 +278,7 @@ pub async fn set_status(
     auth.require("system:notice:edit")?;
     let id = hid::dec(&id)?;
     check_status(body.status)?;
+    let _config = crate::config_lock::lock().await;
     let n = Notice::query()
         .filter_eq("id", id)
         .map_err(ApiError::from)?
@@ -256,25 +286,39 @@ pub async fn set_status(
         .await
         .map_err(ApiError::from)?
         .ok_or(ApiError::NotFound)?;
-
-    let was_published = n.status == 1;
+    let old_status = n.status;
     let published_at = publish_at(body.status, n.published_at);
-    // 只写状态相关的三列：整行 update 会把读快照里的 title/content/created_by 写回去，
-    // 抹掉并发编辑。published_at 仍遵守「首次发布才写」的旧语义。
-    state
+    // 只写状态相关的三列，并以读快照里的状态做 CAS：整行 update 会把读快照里的
+    // title/content/created_by 写回去，抹掉并发编辑。published_at 仍遵守「首次发布才写」。
+    let affected = state
         .db
         .execute(
-            "UPDATE notice SET status = ?, published_at = ?, updated_at = ? WHERE id = ?",
+            "UPDATE notice SET status = ?, published_at = ?, updated_at = ? \
+             WHERE id = ? AND status = ?",
             &[
                 DbValue::from(body.status),
                 DbValue::from(published_at),
                 DbValue::from(now()),
                 DbValue::from(id),
+                DbValue::from(old_status),
             ],
         )
         .await
         .map_err(ApiError::from)?;
-    if !was_published && body.status == 1 {
+    if affected == 0 {
+        let current = Notice::query()
+            .filter_eq("id", id)
+            .map_err(ApiError::from)?
+            .one(&state.db)
+            .await
+            .map_err(ApiError::from)?
+            .ok_or(ApiError::NotFound)?;
+        if current.status != body.status {
+            return Err(ApiError::BadRequest("公告状态已被修改，请刷新后重试".into()));
+        }
+        return Ok(ok(Value::Null));
+    }
+    if old_status != 1 && body.status == 1 {
         notify::emit(
             &state,
             notify::EVENT_NOTICE_PUBLISHED,
@@ -304,6 +348,7 @@ pub async fn remove(
 ) -> Result<Json<Value>, ApiError> {
     auth.require("system:notice:remove")?;
     let id = hid::dec(&id)?;
+    let _config = crate::config_lock::lock().await;
     Notice::query()
         .filter_eq("id", id)
         .map_err(ApiError::from)?

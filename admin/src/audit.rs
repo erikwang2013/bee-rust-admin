@@ -4,7 +4,7 @@
 use crate::api::auth::client_ip;
 use crate::auth::verify_token;
 use crate::log_gate;
-use crate::models::{Admin, AuditLog};
+use crate::models::{Admin, AdminLoginDevice, AuditLog};
 use crate::state::AppState;
 use bee_orm::Model;
 use crate::util::now;
@@ -168,16 +168,39 @@ pub(crate) async fn actor(state: &AppState, headers: &axum::http::HeaderMap) -> 
             return (claims.sub, String::new());
         }
     };
-    let name = match qs.one(&state.db).await {
-        Ok(Some(a)) => a.username,
+    let admin = match qs.one(&state.db).await {
+        Ok(Some(a)) => a,
         // 管理员被删但 token 还没过期：留匿名记录即可，不是错误
-        Ok(None) => String::new(),
+        Ok(None) => return (0, String::new()),
         Err(e) => {
             tracing::error!("审计查询操作者失败 (id={}): {e}", claims.sub);
-            String::new()
+            return (claims.sub, String::new());
         }
     };
-    (claims.sub, name)
+    // 与 Auth 提取器同口径：禁用 / 改密后版本过期 / 设备被踢的 token 都不算有效身份，
+    // 不能把它们的写尝试记到原管理员名下。
+    if admin.status != 1 || admin.token_version != claims.ver {
+        return (0, String::new());
+    }
+    if claims.dv > 0 {
+        let device = match AdminLoginDevice::query().filter_eq("id", claims.dv) {
+            Ok(qs) => match qs.one(&state.db).await {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::error!("审计查询操作者设备失败 (id={}, dv={}): {e}", claims.sub, claims.dv);
+                    return (claims.sub, String::new());
+                }
+            },
+            Err(e) => {
+                tracing::error!("审计构造设备查询失败 (id={}, dv={}): {e}", claims.sub, claims.dv);
+                return (claims.sub, String::new());
+            }
+        };
+        if !matches!(device, Some(d) if d.admin_id == claims.sub && d.status == 1) {
+            return (0, String::new());
+        }
+    }
+    (claims.sub, admin.username)
 }
 
 /// path + method →（模块, 动作）。只列会改数据的接口（中间件也只记 POST/PUT/DELETE）；

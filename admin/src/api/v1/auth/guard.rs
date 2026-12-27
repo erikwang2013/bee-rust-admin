@@ -98,11 +98,43 @@ pub(crate) async fn find_or_create_device(
         .all(&state.db)
         .await
         .map_err(ApiError::from)?;
-    if let Some(mut d) = found.into_iter().next() {
-        d.ip = ip.to_string();
-        d.last_active_at = now;
-        d.update(&state.db).await.map_err(ApiError::from)?;
-        return Ok(d);
+    if let Some(d) = found.into_iter().next() {
+        // 只写 ip / last_active_at，且要求行仍启用：整行 update 会把读快照里的
+        // status=1 写回去，并发「踢设备」刚置的 0 就被复活了。
+        let affected = state
+            .db
+            .execute(
+                "UPDATE admin_login_device SET ip = ?, last_active_at = ? \
+                 WHERE id = ? AND status = 1",
+                &[
+                    bee_orm::Value::from(ip),
+                    bee_orm::Value::from(now),
+                    bee_orm::Value::from(d.id),
+                ],
+            )
+            .await
+            .map_err(ApiError::from)?;
+        if affected > 0 {
+            let mut d = d;
+            d.ip = ip.to_string();
+            d.last_active_at = now;
+            return Ok(d);
+        }
+        // affected_rows 只数真正变化的行：同秒同 IP 重登也会是 0，不能直接当成被踢；
+        // 按 id 复核行仍属于本人且启用才复用，确认被并发踢掉就落到下面新建。
+        let still = AdminLoginDevice::query()
+            .filter_eq("id", d.id)
+            .map_err(ApiError::from)?
+            .filter_eq("admin_id", admin_id)
+            .map_err(ApiError::from)?
+            .filter_eq("status", 1)
+            .map_err(ApiError::from)?
+            .one(&state.db)
+            .await
+            .map_err(ApiError::from)?;
+        if let Some(d) = still {
+            return Ok(d);
+        }
     }
     let d = AdminLoginDevice {
         id: state.next_id()?,

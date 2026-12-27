@@ -153,6 +153,8 @@ pub async fn import(
     auth.require(kind.perm())?;
     let bytes = read_file(&mut multipart.0).await?;
     let text = decode(&bytes)?;
+    // 校验到落库整段持配置锁：参考对象（部门/角色/字典类型）不能在检查后被并发删掉
+    let _config = crate::config_lock::lock().await;
 
     let checked = check_all(&state, &auth, kind, &text).await?;
     let total = checked.len();

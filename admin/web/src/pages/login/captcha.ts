@@ -89,3 +89,15 @@ export function clickAnswer(points: [number, number][], expected: number): Captc
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
+
+/** 键盘交互用的数值夹取（min > max 时以 min 为准，避免拼图宽度算出来为负）。 */
+export function clamp(n: number, min: number, max: number): number {
+  return Math.min(Math.max(n, min), Math.max(min, max));
+}
+
+/** 方向键 → 带符号步进；Home/End 与其它键返回 null（由调用方按类型处理）。 */
+export function arrowDelta(key: string, step: number): number | null {
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return -step;
+  if (key === 'ArrowRight' || key === 'ArrowDown') return step;
+  return null;
+}

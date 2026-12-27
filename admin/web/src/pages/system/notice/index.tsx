@@ -34,6 +34,7 @@ export default function NoticePage() {
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState<Notice | null>(null);
   const [modal, setModal] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [images, setImages] = useState<AttachmentRow[]>([]);
   const [uploading, setUploading] = useState(false);
 
@@ -72,7 +73,13 @@ export default function NoticePage() {
   /** 列表只有摘要：打开编辑弹窗前先取全文，避免拿 undefined 把正文清空 */
   const openEdit = async (row: NoticeSummary) => {
     const token = editGuard.begin();
-    const detail = await noticeApi.detail(row.id);
+    let detail: Notice;
+    try {
+      detail = await noticeApi.detail(row.id);
+    } catch {
+      // 拦截器已提示，不打开半截弹窗
+      return;
+    }
     // 连点两行 / 期间切了新建：晚到的详情不许改写当前弹窗
     if (!editGuard.isCurrent(token)) return;
     setEditing(detail);
@@ -117,18 +124,31 @@ export default function NoticePage() {
 
   /** 新建一律先落草稿（发布是列表上的独立动作）；编辑保留原状态，后端对已发布的不会重复盖章 */
   const submit = async () => {
-    const v = await form.validateFields();
-    const body: NoticeForm = { ...v, status: editing ? editing.status : 0 };
-    if (editing) {
-      await noticeApi.update(editing.id, body);
-      message.success(t('common.saved'));
-    } else {
-      await noticeApi.create(body);
-      message.success(t('notice.saved_as_draft'));
+    if (saving) return;
+    let v: Pick<NoticeForm, 'title' | 'content'>;
+    try {
+      v = await form.validateFields();
+    } catch {
+      return;
     }
-    setModal(false);
-    editGuard.invalidate();
-    void load(query);
+    const body: NoticeForm = { ...v, status: editing ? editing.status : 0 };
+    setSaving(true);
+    try {
+      if (editing) {
+        await noticeApi.update(editing.id, body);
+        message.success(t('common.saved'));
+      } else {
+        await noticeApi.create(body);
+        message.success(t('notice.saved_as_draft'));
+      }
+      setModal(false);
+      editGuard.invalidate();
+      void load(query);
+    } catch {
+      // 拦截器已提示，保留弹窗可重试
+    } finally {
+      setSaving(false);
+    }
   };
 
   const setStatus = async (row: NoticeSummary, status: number) => {
@@ -230,6 +250,7 @@ export default function NoticePage() {
         open={modal}
         onCancel={() => { editGuard.invalidate(); setModal(false); }}
         onOk={() => void submit()}
+        confirmLoading={saving}
         destroyOnHidden
         width={640}
       >

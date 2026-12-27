@@ -222,6 +222,7 @@ pub async fn create(
         return Err(ApiError::BadRequest("分组名只能是小写字母、数字、下划线，最长 64".into()));
     }
     check_len("remark", &body.remark, 255)?;
+    let _config = crate::config_lock::lock().await;
 
     let c = SysConfig {
         id: state.next_id()?,
@@ -270,6 +271,7 @@ pub async fn update(
     if let Some(r) = &body.remark {
         check_len("remark", r, 255)?;
     }
+    let _config = crate::config_lock::lock().await;
 
     let mut c = SysConfig::query()
         .filter_eq("id", id)
@@ -319,6 +321,7 @@ pub async fn remove(
 ) -> Result<Json<Value>, ApiError> {
     auth.require("system:config:edit")?;
     let id = hid::dec(&id)?;
+    let _config = crate::config_lock::lock().await;
     // 先读出来判敏感键：删了它等于把口令丢了（下次启动种子会补一个空的回来）
     let key = SysConfig::query()
         .filter_eq("id", id)

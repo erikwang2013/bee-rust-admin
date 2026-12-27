@@ -43,11 +43,13 @@ export default function RolePage() {
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Role | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const [treeData, setTreeData] = useState<Menu[]>([]);
   const [deptTree, setDeptTree] = useState<Dept[]>([]);
   const [permOpen, setPermOpen] = useState(false);
   const [permRole, setPermRole] = useState<Role | null>(null);
+  const [permSaving, setPermSaving] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
   const [deptChecked, setDeptChecked] = useState<string[]>([]);
 
@@ -78,36 +80,60 @@ export default function RolePage() {
   };
 
   const submit = async () => {
-    const v = await form.validateFields();
-    if (editing) {
-      await roleApi.update(editing.id, v);
-      message.success(t('common.saved'));
-    } else {
-      await roleApi.create(v);
-      message.success(t('common.created'));
+    if (saving) return;
+    let v: RoleForm;
+    try {
+      v = await form.validateFields();
+    } catch {
+      return;
     }
-    setModalOpen(false);
-    void load(query);
+    setSaving(true);
+    try {
+      if (editing) {
+        await roleApi.update(editing.id, v);
+        message.success(t('common.saved'));
+      } else {
+        await roleApi.create(v);
+        message.success(t('common.created'));
+      }
+      setModalOpen(false);
+      void load(query);
+    } catch {
+      // 拦截器已提示，保留弹窗可重试
+    } finally {
+      setSaving(false);
+    }
   };
 
   const openPerm = async (row: Role) => {
-    setPermRole(row);
-    const [tree, ids, deptIds, dtree] = await Promise.all([
-      menuApi.tree(), roleApi.menus(row.id), roleApi.depts(row.id), deptApi.tree(),
-    ]);
-    setTreeData(tree);
-    setChecked(ids);
-    setDeptChecked(deptIds);
-    setDeptTree(dtree);
-    setPermOpen(true);
+    try {
+      const [tree, ids, deptIds, dtree] = await Promise.all([
+        menuApi.tree(), roleApi.menus(row.id), roleApi.depts(row.id), deptApi.tree(),
+      ]);
+      setPermRole(row);
+      setTreeData(tree);
+      setChecked(ids);
+      setDeptChecked(deptIds);
+      setDeptTree(dtree);
+      setPermOpen(true);
+    } catch {
+      // 拦截器已提示，不打开半截抽屉
+    }
   };
 
   const savePerm = async () => {
-    if (!permRole) return;
-    await roleApi.setMenus(permRole.id, checked);
-    if (permRole.data_scope === 5) await roleApi.setDepts(permRole.id, deptChecked);
-    message.success(t('role.perm_saved'));
-    setPermOpen(false);
+    if (!permRole || permSaving) return;
+    setPermSaving(true);
+    try {
+      await roleApi.setMenus(permRole.id, checked);
+      if (permRole.data_scope === 5) await roleApi.setDepts(permRole.id, deptChecked);
+      message.success(t('role.perm_saved'));
+      setPermOpen(false);
+    } catch {
+      // 拦截器已提示
+    } finally {
+      setPermSaving(false);
+    }
   };
 
   const scopeText = (v: number) => (SCOPE_KEYS[v] ? t(SCOPE_KEYS[v]) : String(v));
@@ -184,6 +210,7 @@ export default function RolePage() {
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
         onOk={() => void submit()}
+        confirmLoading={saving}
         destroyOnHidden
         width={520}
       >
@@ -213,10 +240,10 @@ export default function RolePage() {
 
       <Drawer
         title={t('role.perm_title', { name: permRole?.name ?? '' })}
-        width={420}
+        width="min(420px, 100vw)"
         open={permOpen}
         onClose={() => setPermOpen(false)}
-        extra={<Button type="primary" onClick={() => void savePerm()}>{t('common.save')}</Button>}
+        extra={<Button type="primary" loading={permSaving} onClick={() => void savePerm()}>{t('common.save')}</Button>}
       >
         <Tree
           checkable

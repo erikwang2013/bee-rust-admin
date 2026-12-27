@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  App, Button, Card, Divider, Form, Input, InputNumber, Popconfirm, Select, Space, Switch, Typography,
+  Alert, App, Button, Card, Divider, Form, Input, InputNumber, Popconfirm, Select, Space, Switch, Typography,
 } from 'antd';
 import MailOutlined from '@ant-design/icons/es/icons/MailOutlined';
 import ReloadOutlined from '@ant-design/icons/es/icons/ReloadOutlined';
@@ -28,6 +28,7 @@ export default function NotifyPage() {
   const [form] = Form.useForm<FormValues>();
   const [cfg, setCfg] = useState<NotifyConfig | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -35,11 +36,15 @@ export default function NotifyPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(false);
     try {
       const c = await notifyApi.get();
       setCfg(c);
       // 两个密钥都永不回显
       form.setFieldsValue({ ...c, smtp_password: undefined, webhook_secret: undefined });
+    } catch {
+      // 没取到配置就不给表单：空表单点保存会把已存配置整体覆盖成空（拦截器已提示）
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -48,6 +53,7 @@ export default function NotifyPage() {
   useEffect(() => { void load(); }, [load]);
 
   const onSubmit = async (v: FormValues) => {
+    if (!cfg || saving) return;
     setSaving(true);
     try {
       const body: NotifyForm = { ...v };
@@ -56,6 +62,8 @@ export default function NotifyPage() {
       await notifyApi.save(body);
       message.success(t('common.saved'));
       await load();
+    } catch {
+      // 拦截器已提示，保留表单供重试
     } finally {
       setSaving(false);
     }
@@ -64,13 +72,15 @@ export default function NotifyPage() {
   /** 清空口令：显式提交空串（后端的清空语义）。拼体用的是**已保存**的配置，
    * 不拿表单草稿 —— 这个按钮只该清口令，不该顺手把没保存的改动一起存了。 */
   const clearPassword = async () => {
-    if (!cfg) return;
+    if (!cfg || clearing) return;
     setClearing(true);
     try {
       const body: NotifyForm = { ...cfg, smtp_password: '' };
       await notifyApi.save(body);
       message.success(t('common.saved'));
       await load();
+    } catch {
+      // 拦截器已提示
     } finally {
       setClearing(false);
     }
@@ -78,13 +88,15 @@ export default function NotifyPage() {
 
   /** 清空签名密钥：与清口令同理，用已保存的配置显式提交空串 */
   const clearSecret = async () => {
-    if (!cfg) return;
+    if (!cfg || clearingSecret) return;
     setClearingSecret(true);
     try {
       const body: NotifyForm = { ...cfg, webhook_secret: '' };
       await notifyApi.save(body);
       message.success(t('common.saved'));
       await load();
+    } catch {
+      // 拦截器已提示
     } finally {
       setClearingSecret(false);
     }
@@ -92,10 +104,13 @@ export default function NotifyPage() {
 
   /** 发测试邮件用的是**已保存**的配置（后端就是这么做的），所以这里不校验草稿表单 */
   const onTest = async () => {
+    if (!cfg || testing) return;
     setTesting(true);
     try {
       const { to } = await notifyApi.testEmail();
       message.success(t('notify.test_sent', { to }));
+    } catch {
+      // 拦截器已提示
     } finally {
       setTesting(false);
     }
@@ -112,6 +127,19 @@ export default function NotifyPage() {
     >
       <Typography.Paragraph type="secondary">{t('notify.hint')}</Typography.Paragraph>
 
+      {loadError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={t('common.request_failed')}
+          action={
+            <Button size="small" onClick={() => void load()}>{t('common.refresh')}</Button>
+          }
+        />
+      )}
+
+      {cfg && (
       <Form<FormValues> form={form} layout="vertical" onFinish={(v) => void onSubmit(v)}>
         <Typography.Title level={5}>Webhook</Typography.Title>
         <Form.Item name="webhook_enabled" label={t('notify.webhook_enabled')} valuePropName="checked">
@@ -263,6 +291,7 @@ export default function NotifyPage() {
           </Typography.Paragraph>
         </Auth>
       </Form>
+      )}
     </Card>
   );
 }
