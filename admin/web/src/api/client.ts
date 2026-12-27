@@ -68,8 +68,9 @@ client.interceptors.response.use(
     // 静默请求（公开配置是免登录接口）也照走，免得缺一个「静默就绕过登录」的口子。
     const silent = err.config?.silent === true;
     if (status === 401) {
+      const hadToken = localStorage.getItem(TOKEN_KEY) !== null;
       localStorage.removeItem(TOKEN_KEY);
-      if (!window.location.pathname.startsWith('/login')) {
+      if (hadToken && !window.location.pathname.startsWith('/login')) {
         message.warning(t('common.session_expired'));
         window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
       }

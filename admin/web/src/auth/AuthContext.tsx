@@ -38,9 +38,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [version, setVersion] = useState(0);
 
   const reload = useCallback(async () => {
-    setLoadError(false);
     if (!localStorage.getItem(TOKEN_KEY)) {
-      setUser(null); setPerms([]); setMenus([]); setReady(true);
+      setUser(null); setPerms([]); setMenus([]); setLoadError(false); setReady(true);
       return;
     }
     try {
@@ -49,13 +48,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(profile.user);
       setPerms(profile.perms);
       setMenus(tree);
+      setLoadError(false);
       setVersion((v) => v + 1);
     } catch (e) {
       if (isUnauthorized(e)) {
         localStorage.removeItem(TOKEN_KEY);
         setUser(null); setPerms([]); setMenus([]);
+        setLoadError(false);
       } else {
-        // 非 401：保留 token 与已有用户；首次加载没用户时由 RequireAuth 显示重试
+        // 非 401：保留 token 与已有用户；首次加载没用户时由 RequireAuth 显示重试。
+        // 重试期间先保留 loadError，避免 ready=true 且 user=null 时守卫闪跳登录页。
         setLoadError(true);
       }
     } finally {

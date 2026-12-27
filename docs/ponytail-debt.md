@@ -11,7 +11,7 @@
 | [`admin/src/api/v1/auth/guard.rs:295`](../admin/src/api/v1/auth/guard.rs#L295) | 验证码全局限流的额度只在单进程内计数（多实例各算各的，总限量按实例数翻倍） | 多实例部署时挪到网关或换跨进程存储 |
 | [`admin/src/api/v1/auth/guard.rs:318`](../admin/src/api/v1/auth/guard.rs#L318) | 验证码「消费」的互斥锁只在单进程内有效 | 多实例部署要换插件的 Redis 存储，那才是真正跨进程的消费 |
 | [`admin/src/api/v1/attach/upload.rs:201`](../admin/src/api/v1/attach/upload.rs#L201) | 附件配额「查已用 + 插新行」的互斥锁在进程内，单实例假设 | 多实例部署要换 DB 行锁 |
-| [`admin/src/datascope.rs:332`](../admin/src/datascope.rs#L332) | 每行一次 `role_perms`（2 条查询）；角色是配置量级（几十个），不分批 | 注释未给触发条件 |
+| [`admin/src/datascope.rs:333`](../admin/src/datascope.rs#L332) | 每行一次 `role_perms`（2 条查询）；角色是配置量级（几十个），不分批 | 注释未给触发条件 |
 | [`admin/src/jobs/mod.rs:10`](../admin/src/jobs/mod.rs#L10) | 调度假定单实例：同进程内靠 `last_run_at` 抢占，多实例下同一任务会重复跑 | 多实例部署前换成 DB 行锁 |
 
 ## crates 框架（`crates/`）

@@ -5,6 +5,7 @@ import UndoOutlined from '@ant-design/icons/es/icons/UndoOutlined';
 import type { CaptchaAnswer, CaptchaData } from '../../api/types';
 import { useI18n } from '../../i18n';
 import {
+  appendKeyboardTrail,
   arrowDelta,
   clamp,
   clickAnswer,
@@ -12,6 +13,7 @@ import {
   sliderAnswerWithTrail,
   toImagePoint,
   toTrail,
+  type KeyboardTrail,
   type RawTrailSample,
 } from './captcha';
 
@@ -47,6 +49,7 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
   /** `trail`：本次拖拽的原始采样（坐标 + 时间戳），抬起时换算成插件要的轨迹。 */
   const drag = useRef<{ px: number; x: number; trail: RawTrailSample[] } | null>(null);
   const rot = useRef<{ start: number; deg: number } | null>(null);
+  const kbTrail = useRef<KeyboardTrail | null>(null);
 
   const [x, setX] = useState(0);
   const [deg, setDeg] = useState(0);
@@ -72,6 +75,7 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
   // 拖拽过程顺手录轨迹（起点在按下、末点在抬起，`t` 用 performance.now()）：
   // 后端 `[auth] captcha_trajectory` 开着时插件要这份轨迹判「像不像人」。
   const onPieceDown = (e: React.PointerEvent<HTMLImageElement>) => {
+    kbTrail.current = null;
     drag.current = { px: e.clientX, x: xRef.current, trail: [[e.clientX, e.clientY, performance.now()]] };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
@@ -111,10 +115,13 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
       next = clamp(xRef.current + d, 0, maxX);
     }
     e.preventDefault();
+    const prev = xRef.current;
     xRef.current = next;
     setX(next);
-    // 键盘没有指针轨迹：trajectory 关闭时后端放行，开启时仍要求键盘可操作
-    onAnswer(sliderAnswerWithTrail(next, []));
+    // 键盘也按真实按键时间记录轨迹（trajectory 开启时插件要求 ≥4 点 / 300ms）
+    const trail = appendKeyboardTrail(kbTrail.current, prev, next, performance.now());
+    kbTrail.current = trail;
+    onAnswer(sliderAnswerWithTrail(next, trail.points));
   };
 
   // ── 旋转：拖动图片 ──────────────────────────────────
@@ -301,7 +308,7 @@ export default function CaptchaBox({ data, onAnswer, onRefresh }: Props) {
             onPointerCancel={onPieceUp}
             onKeyDown={onPieceKeyDown}
             onFocus={() => setFocused('piece')}
-            onBlur={() => setFocused(null)}
+            onBlur={() => { setFocused(null); kbTrail.current = null; }}
             style={{
               position: 'absolute',
               left: x * scale,

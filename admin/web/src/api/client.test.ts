@@ -139,6 +139,20 @@ describe('响应拦截器 · silent', () => {
     expect(dispatchEvent).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
   });
+
+  it('并发 401 只提示并广播一次（token 已被第一个响应清掉）', async () => {
+    const loc = { pathname: '/system/admin', href: '' };
+    let token: string | null = 'tok';
+    const removeItem = vi.fn(() => { token = null; });
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal('localStorage', { getItem: () => token, removeItem });
+    vi.stubGlobal('window', { location: loc, dispatchEvent });
+    client.defaults.adapter = bomb(401);
+    await expect(http.get('/a')).rejects.toThrow();
+    await expect(http.get('/b')).rejects.toThrow();
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(dispatchEvent).toHaveBeenCalledTimes(1);
+  });
 });
 
 // ── 长请求超时（导入 / 导出不被全局 15s 掐断）────────────────────

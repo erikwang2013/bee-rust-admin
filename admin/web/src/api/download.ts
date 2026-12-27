@@ -20,8 +20,14 @@ export async function downloadCsv(url: string, params: object | undefined, name:
 
   // 后端出错时可能仍以 200 回一个 JSON 信封，直接落盘会得到一份假 CSV
   if (blob.type.includes('json')) {
-    const body = JSON.parse(await blob.text()) as { msg?: string };
-    throw new DownloadError(body.msg || t('common.export_failed'));
+    let msg = t('common.export_failed');
+    try {
+      const body = JSON.parse(await blob.text()) as { msg?: string };
+      if (body.msg) msg = body.msg;
+    } catch {
+      // 坏 JSON 也按下载失败反馈，不能静默无反应
+    }
+    throw new DownloadError(msg);
   }
 
   const href = URL.createObjectURL(blob);

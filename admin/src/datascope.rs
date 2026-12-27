@@ -104,7 +104,8 @@ pub async fn ensure_admin_in_scope(auth: &Auth, db: &Pool, target: &Admin) -> Re
         return Ok(());
     }
     if target.is_super == 1 {
-        return Err(ApiError::Forbidden("不能操作超级管理员".into()));
+        // 保持既有 403 文案/错误码（scope.out_of_range）：附件等读路径也复用这里
+        return Err(ApiError::Forbidden("超出你的数据权限范围".into()));
     }
     let scope = resolve(auth, db).await?;
     if dept_covered(&scope, target.dept_id) || (scope.self_only && target.id == scope.me) {

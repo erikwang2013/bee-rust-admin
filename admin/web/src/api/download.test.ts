@@ -45,6 +45,15 @@ describe('downloadCsv', () => {
     expect(anchor.click).not.toHaveBeenCalled();
   });
 
+  it('JSON 信封本身是坏 JSON 也抛 DownloadError 并用默认文案', async () => {
+    blob.mockResolvedValue({ data: new Blob(['not-json'], { type: 'application/json' }) });
+
+    const err = await downloadCsv('/export/admins', undefined, 'admins').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DownloadError);
+    expect((err as Error).message).toBe('导出失败');
+    expect(anchor.click).not.toHaveBeenCalled();
+  });
+
   it('正常 CSV：带上过滤参数取 blob，用 object URL 触发下载，用完即 revoke', async () => {
     const csv = new Blob(['id,name\n1,张三\n'], { type: 'text/csv' });
     blob.mockResolvedValue({ data: csv });

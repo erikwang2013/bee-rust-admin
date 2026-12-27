@@ -165,7 +165,7 @@ pub(crate) async fn actor(state: &AppState, headers: &axum::http::HeaderMap) -> 
         Ok(qs) => qs,
         Err(e) => {
             tracing::error!("审计构造操作者查询失败 (id={}): {e}", claims.sub);
-            return (claims.sub, String::new());
+            return (0, String::new());
         }
     };
     let admin = match qs.one(&state.db).await {
@@ -174,7 +174,7 @@ pub(crate) async fn actor(state: &AppState, headers: &axum::http::HeaderMap) -> 
         Ok(None) => return (0, String::new()),
         Err(e) => {
             tracing::error!("审计查询操作者失败 (id={}): {e}", claims.sub);
-            return (claims.sub, String::new());
+            return (0, String::new());
         }
     };
     // 与 Auth 提取器同口径：禁用 / 改密后版本过期 / 设备被踢的 token 都不算有效身份，
@@ -188,12 +188,12 @@ pub(crate) async fn actor(state: &AppState, headers: &axum::http::HeaderMap) -> 
                 Ok(d) => d,
                 Err(e) => {
                     tracing::error!("审计查询操作者设备失败 (id={}, dv={}): {e}", claims.sub, claims.dv);
-                    return (claims.sub, String::new());
+                    return (0, String::new());
                 }
             },
             Err(e) => {
                 tracing::error!("审计构造设备查询失败 (id={}, dv={}): {e}", claims.sub, claims.dv);
-                return (claims.sub, String::new());
+                return (0, String::new());
             }
         };
         if !matches!(device, Some(d) if d.admin_id == claims.sub && d.status == 1) {

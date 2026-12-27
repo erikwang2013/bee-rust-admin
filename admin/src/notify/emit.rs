@@ -29,8 +29,9 @@ impl Drop for InFlightGuard {
 pub fn emit(state: &AppState, event: &'static str, data: Value, actor: Option<i64>) {
     let state = state.clone();
     IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    let guard = InFlightGuard;
     tokio::spawn(async move {
-        let _inflight = InFlightGuard;
+        let _inflight = guard;
         let cfg = match load(&state.db).await {
             Ok(c) => c,
             Err(e) => {

@@ -101,3 +101,27 @@ export function arrowDelta(key: string, step: number): number | null {
   if (key === 'ArrowRight' || key === 'ArrowDown') return step;
   return null;
 }
+
+/** 键盘滑块轨迹：每次按键记录 x 与相对起点的毫秒，供 trajectory 校验。 */
+export interface KeyboardTrail {
+  start: number;
+  points: [number, number, number][];
+}
+
+/** 追加一次键盘滑块采样（首次或停顿超过 5 秒重新计时；点上限沿用 MAX_TRAIL_POINTS）。 */
+export function appendKeyboardTrail(
+  trail: KeyboardTrail | null,
+  fromX: number,
+  toX: number,
+  now: number,
+): KeyboardTrail {
+  if (!trail || now - trail.start > 5000) {
+    return { start: now, points: [[fromX, 0, 0], [toX, 0, 0]] };
+  }
+  const points: [number, number, number][] = [
+    ...trail.points,
+    [toX, 0, round2(now - trail.start)],
+  ];
+  if (points.length > MAX_TRAIL_POINTS) points.splice(1, 1);
+  return { start: trail.start, points };
+}
