@@ -9,7 +9,7 @@ use crate::state::AppState;
 use crate::util::now;
 use axum::Json;
 use axum::extract::State;
-use bee_orm::{Model, Value as DbValue};
+use bee_orm::Value as DbValue;
 use serde_json::{Value, json};
 
 // ── 登录用户 ────────────────────────────────────────────────
