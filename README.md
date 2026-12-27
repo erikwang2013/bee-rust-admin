@@ -249,7 +249,7 @@ docker-compose.tls.yml  HTTPS 叠加（certs/ + TLS nginx 模板）
 | 组件 | 版本 |
 |---|---|
 | Rust | 1.99+（edition 2024） |
-| bee-rust | 1.6.2（本仓 `crates/` 同步；保留本地路由/配置补丁） |
+| bee-rust | 1.7.0（本仓 `crates/` 同步；保留本地路由/配置补丁） |
 | MySQL | 8.0+（开发于 8.4，utf8mb4） |
 | Node / pnpm | Node 22.12+ / pnpm 10+ |
 | nginx | 任意近期版本（仅生产部署需要） |
@@ -469,10 +469,14 @@ cargo test -p bee_admin --bins
 # 注意：会先 DROP 测试库所有表再重建，只对测试库执行
 BEE_ADMIN_DB_DSN='mysql://user:pass@127.0.0.1:3306/bee_admin_test' \
   cargo test -p bee_admin -- --nocapture
+
+# 不连库只跑单测 / 显式跳过集成用例（CI 单测步骤也显式设置这个变量）
+BEE_ADMIN_SKIP_DB=1 cargo test -p bee_admin
 ```
 
 `BEE_ADMIN_DB_DSN` 会覆盖配置里的 `[db] dsn`（便于测试注入凭据），因此测试库账号不必写进仓库；
 集成测试带**生产库护栏**——DSN 指向的库名不以 `_test` 结尾时直接拒绝执行。
+未设置 `BEE_ADMIN_DB_DSN` 时集成测试默认直接失败并提示（不再静默跳过）；仅做单测或不连库时需显式设置 `BEE_ADMIN_SKIP_DB=1`。
 
 ### 部署
 

@@ -249,7 +249,7 @@ docker-compose.tls.yml  HTTPS overlay (certs/ + TLS nginx template)
 | Component | Version |
 |---|---|
 | Rust | 1.99+ (edition 2024) |
-| bee-rust | 1.6.2 (vendored under `crates/`; local router/config patches preserved) |
+| bee-rust | 1.7.0 (vendored under `crates/`; local router/config patches preserved) |
 | MySQL | 8.0+ (developed on 8.4, utf8mb4) |
 | Node / pnpm | Node 22.12+ / pnpm 10+ |
 | nginx | any recent version (only needed for production deployment) |
@@ -470,10 +470,15 @@ cargo test -p bee_admin --bins
 # Note: drops all tables in the test database and recreates them; only run against a test database
 BEE_ADMIN_DB_DSN='mysql://user:pass@127.0.0.1:3306/bee_admin_test' \
   cargo test -p bee_admin -- --nocapture
+
+# Unit tests only / explicit skip of DB suites (the CI unit-test step sets this explicitly too)
+BEE_ADMIN_SKIP_DB=1 cargo test -p bee_admin
 ```
 
 `BEE_ADMIN_DB_DSN` overrides `[db] dsn` from the config (so test credentials need not be committed); integration tests have a
 **production-database guardrail** — they refuse to run when the database name in the DSN does not end with `_test`.
+When `BEE_ADMIN_DB_DSN` is unset, integration tests now fail loudly instead of silently skipping; set `BEE_ADMIN_SKIP_DB=1` explicitly
+to run only unit tests without a database.
 
 ### Deployment
 

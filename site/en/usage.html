@@ -96,6 +96,13 @@ generated in your profile, <strong>single use</strong>) can be entered in the sa
 Backup-code hashes derive their pepper from <code>encrypt_key</code> — <strong>changing that key invalidates every existing backup code</strong>.
 Codes change every 30 seconds; a code can be used only once per time window, so two devices cannot both log in with the same code.</p>
 <p>The footer shows site information (version, copyright, repository link; editable under <strong>System Config</strong>).</p>
+<p>Captcha notes:</p>
+<ul>
+<li>Types are <strong>click, rotate and slider</strong>; one is chosen at random and the hint matches it.</li>
+<li><strong>Keyboard support</strong>: click captchas move a cursor with the arrow keys, fine-tune with Shift, and place a point with Enter/Space; rotate captchas turn with ←/→ (Shift to fine-tune); slider captchas move with ←/→ and jump to the ends with Home/End. Narrow/mobile screens work as well.</li>
+<li><strong>Undo</strong> removes the last click and <strong>Refresh</strong> loads a new captcha.</li>
+<li>A captcha is <strong>single-use</strong>: after a failed login it refreshes and must be solved again.</li>
+</ul>
 <p>Login failures:</p>
 <p>Usernames are limited to <strong>64</strong> characters and passwords to <strong>1024</strong>; oversized requests get the generic invalid-credentials response before any database lookup or password hash.</p>
 <table>
@@ -380,7 +387,8 @@ the clear itself is audited. Records are constrained by data scope.</p>
 <p>Records side-effecting operations (POST/PUT/DELETE); login requests are in Login logs. Shows time, operator, module, action, request and IP; filter by username/module/time;
 <strong>Export</strong> or <strong>Clear</strong> (only the current filter; clearing is itself recorded). Modules include admins, roles, menus, departments, dictionaries, system config, import, export, login logs, audit logs,
 attachments, auth, other. Job/notice operations show the raw module <code>job</code>/<code>notice</code>, which are not in the dropdown; filter by username/time instead. For four entity types (admins, roles, departments, dictionaries)
-a <strong>change summary</strong> records changed fields as <code>field: old → new</code>; encrypted email/phone only say “changed”, and password APIs never produce summaries.</p>
+a <strong>change summary</strong> records changed fields as <code>field: old → new</code>; encrypted email/phone only say “changed”, and password APIs never produce summaries.
+Long summaries are truncated in the table; hover or focus the cell (keyboard) to see the full text.</p>
 <h3 id="310-system-config-systemconfig">3.10 System config (system:config)</h3>
 <p>Grouped key/value configuration. Each item has key (immutable), value, type, group, note and a <strong>public</strong> switch. Only public keys are readable by the login page and footer.
 Save submits only changed items in the group. Public toggles and values are saved together. Four built-in public keys: <code>site.copyright</code>, <code>site.repo_url</code>, <code>site.footer_enabled</code>, <code>site.login_subtitle</code>.
@@ -398,7 +406,9 @@ The <code>notify</code> group appears after notification settings are configured
 </ul>
 <h3 id="312-export-center-systemexport">3.12 Export center (system:export)</h3>
 <p>Choose a type → <strong>Start export</strong> → watch status (pending/running/completed/failed/cancelled) → <strong>Download</strong> completed rows; cancel pending/running rows.
-Filters are stored with the task and applied when it runs (username, module, status, time range). <strong>Run by</strong>: the <code>export_run</code> job (default every minute), up to 2 concurrent exports per process;
+Start-time filters are stored with the task and applied when it runs (username, module, <strong>record status</strong>, time range); switching export type clears the filter inputs.
+The list filter above the table is <strong>task status</strong> (pending/running/completed/failed/cancelled), distinct from the start-time record status.
+<strong>Run by</strong>: the <code>export_run</code> job (default every minute), up to 2 concurrent exports per process;
 the list auto-refreshes every 3 seconds while work is pending. Cancel removes the partial file and cannot leave a finished file behind. Progress shows rows exported (not a percentage); a heartbeat older than 10 minutes is treated as dead.
 Files are retained per <code>[export] retain_days</code> (default 7 days) and cleaned by <code>export_clean</code>. Two permission gates: <code>system:export:list</code> plus the data’s view code (<code>system:auditlog:list</code> or <code>system:loginlog:list</code>).
 The export center is a personal workspace: only your own tasks are visible. Data scope is re-evaluated when the task runs, using the initiator’s current scope.</p>

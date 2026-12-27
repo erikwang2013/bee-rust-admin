@@ -31,6 +31,13 @@ Codes change every 30 seconds; a code can be used only once per time window, so 
 
 The footer shows site information (version, copyright, repository link; editable under **System Config**).
 
+Captcha notes:
+
+- Types are **click, rotate and slider**; one is chosen at random and the hint matches it.
+- **Keyboard support**: click captchas move a cursor with the arrow keys, fine-tune with Shift, and place a point with Enter/Space; rotate captchas turn with ←/→ (Shift to fine-tune); slider captchas move with ←/→ and jump to the ends with Home/End. Narrow/mobile screens work as well.
+- **Undo** removes the last click and **Refresh** loads a new captcha.
+- A captcha is **single-use**: after a failed login it refreshes and must be solved again.
+
 Login failures:
 
 Usernames are limited to **64** characters and passwords to **1024**; oversized requests get the generic invalid-credentials response before any database lookup or password hash.
@@ -265,6 +272,7 @@ Records side-effecting operations (POST/PUT/DELETE); login requests are in Login
 **Export** or **Clear** (only the current filter; clearing is itself recorded). Modules include admins, roles, menus, departments, dictionaries, system config, import, export, login logs, audit logs,
 attachments, auth, other. Job/notice operations show the raw module `job`/`notice`, which are not in the dropdown; filter by username/time instead. For four entity types (admins, roles, departments, dictionaries)
 a **change summary** records changed fields as `field: old → new`; encrypted email/phone only say “changed”, and password APIs never produce summaries.
+Long summaries are truncated in the table; hover or focus the cell (keyboard) to see the full text.
 
 ### 3.10 System config (system:config)
 
@@ -287,7 +295,9 @@ The Admins, Departments and Dictionary items pages have an **Import** button: **
 ### 3.12 Export center (system:export)
 
 Choose a type → **Start export** → watch status (pending/running/completed/failed/cancelled) → **Download** completed rows; cancel pending/running rows.
-Filters are stored with the task and applied when it runs (username, module, status, time range). **Run by**: the `export_run` job (default every minute), up to 2 concurrent exports per process;
+Start-time filters are stored with the task and applied when it runs (username, module, **record status**, time range); switching export type clears the filter inputs.
+The list filter above the table is **task status** (pending/running/completed/failed/cancelled), distinct from the start-time record status.
+**Run by**: the `export_run` job (default every minute), up to 2 concurrent exports per process;
 the list auto-refreshes every 3 seconds while work is pending. Cancel removes the partial file and cannot leave a finished file behind. Progress shows rows exported (not a percentage); a heartbeat older than 10 minutes is treated as dead.
 Files are retained per `[export] retain_days` (default 7 days) and cleaned by `export_clean`. Two permission gates: `system:export:list` plus the data’s view code (`system:auditlog:list` or `system:loginlog:list`).
 The export center is a personal workspace: only your own tasks are visible. Data scope is re-evaluated when the task runs, using the initiator’s current scope.
