@@ -4,7 +4,8 @@
 //! hit the 500-line ceiling.
 
 use super::*;
-use tokio_postgres::types::{IsNull, Type, private::BytesMut};
+use serde_json::Value as Json;
+use tokio_postgres::types::{IsNull, ToSql, Type, private::BytesMut};
 
 fn encode(value: &Value, ty: &Type) -> std::result::Result<(IsNull, Vec<u8>), String> {
     let mut buf = BytesMut::new();

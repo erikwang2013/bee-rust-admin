@@ -39,7 +39,7 @@ optional = true
 # The Redis / Memcache connection plumbing is shared with `bee_cache`'s
 # hidden `shared` module.
 [dependencies.bee_cache]
-version = "1.7.0"
+version = "1.8.1"
 path = "../bee_cache"
 optional = true
 

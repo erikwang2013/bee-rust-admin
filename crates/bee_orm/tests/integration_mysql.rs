@@ -102,9 +102,10 @@ async fn roundtrip() -> Result<(), OrmError> {
     Ok(())
 }
 
-/// A transaction left open when the `CheckedConn` is dropped is rolled back by
-/// the pool's check-out reset, so the row must not survive. `max_size = 1`
-/// forces the next query onto that same connection.
+/// A transaction left open when the `CheckedConn` is dropped is rolled back
+/// (Drop spawns a rollback task; the pool's check-out reset is the fallback),
+/// so the row must not survive. `max_size = 1` forces the next query onto that
+/// same connection.
 #[tokio::test]
 async fn checkout_reset_discards_the_open_transaction() -> Result<(), OrmError> {
     let Some(dsn) = common::dsn("BEE_ORM_MYSQL_DSN") else { return Ok(()) };
@@ -113,12 +114,14 @@ async fn checkout_reset_discards_the_open_transaction() -> Result<(), OrmError> 
     pool.execute("CREATE TABLE it_mysql_drop_tx (v INT)", &[]).await?;
 
     {
-        let mut conn = pool.get().await?;
+        let conn = pool.get().await?;
         conn.begin().await?;
         conn.execute("INSERT INTO it_mysql_drop_tx (v) VALUES (?)", &[Value::Int(1)]).await?;
-        // No commit: dropping returns the connection, and the pool resets it
-        // on the next check-out.
+        // No commit: dropping spawns ROLLBACK before returning the connection.
     }
+
+    // Give the spawned rollback a moment to finish before checking.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let rows = pool.query("SELECT COUNT(*) AS count FROM it_mysql_drop_tx", &[]).await?;
     assert_eq!(rows[0]["count"], 0);

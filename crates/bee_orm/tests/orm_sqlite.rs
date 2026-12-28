@@ -271,3 +271,65 @@ async fn migrate_sync_creates_unique_index_and_rejects_duplicates() {
         "{rows:?}"
     );
 }
+
+#[tokio::test]
+async fn model_and_queryset_operations_run_on_transaction_connection() {
+    let pool = setup().await;
+    {
+        let conn = pool.get().unwrap();
+        conn.begin().unwrap();
+        assert_eq!(alice().insert(&conn).await.unwrap(), 1);
+
+        let found =
+            User::query().filter_eq("name", "alice").unwrap().one(&conn).await.unwrap().unwrap();
+        assert_eq!(found.id, 1);
+        assert_eq!(User::query().count(&conn).await.unwrap(), 1);
+
+        let mut edited = found;
+        edited.age = Some(31);
+        assert_eq!(edited.update(&conn).await.unwrap(), 1);
+        conn.commit().unwrap();
+    }
+
+    let stored = User::query().one(&pool).await.unwrap().unwrap();
+    assert_eq!(stored, User { id: 1, age: Some(31), ..alice() });
+}
+
+#[tokio::test]
+async fn dropped_uncommitted_checked_conn_rolls_back_orm_writes() {
+    let pool = setup().await;
+    {
+        let conn = pool.get().unwrap();
+        conn.begin().unwrap();
+        alice().insert(&conn).await.unwrap();
+        assert_eq!(User::query().count(&conn).await.unwrap(), 1);
+        // No commit: Drop rolls back before the connection returns to the pool.
+    }
+    assert_eq!(User::query().count(&pool).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn explicit_rollback_discards_orm_writes() {
+    let pool = setup().await;
+    let conn = pool.get().unwrap();
+    conn.begin().unwrap();
+    alice().insert(&conn).await.unwrap();
+    conn.rollback().unwrap();
+    drop(conn);
+    assert_eq!(User::query().count(&pool).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn create_on_conn_reads_back_auto_pk_inside_transaction() {
+    let pool = setup().await;
+    let conn = pool.get().unwrap();
+    conn.begin().unwrap();
+    let created = alice().create(&conn).await.unwrap();
+    assert_eq!(created.id, 1);
+    assert_eq!(created, User { id: 1, ..alice() });
+    conn.commit().unwrap();
+    drop(conn);
+
+    let stored = User::query().one(&pool).await.unwrap().unwrap();
+    assert_eq!(stored, created);
+}

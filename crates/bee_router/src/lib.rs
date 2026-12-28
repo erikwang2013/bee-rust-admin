@@ -1,6 +1,7 @@
 // Copyright (c) 2026 erik <erik@erik.xyz> — https://erik.xyz
 pub mod context;
 pub mod filter;
+pub mod idempotency;
 pub mod latency;
 pub mod router;
 
@@ -149,6 +150,7 @@ fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 pub use context::{Context, CookieOptions, SameSite};
 pub use filter::Filter;
+pub use idempotency::IdempotencyConfig;
 pub use latency::{LatencyConfig, LatencySnapshot, LatencyStats};
 pub use router::{ContextConfig, Router};
 

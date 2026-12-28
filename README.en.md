@@ -249,7 +249,7 @@ docker-compose.tls.yml  HTTPS overlay (certs/ + TLS nginx template)
 | Component | Version |
 |---|---|
 | Rust | 1.99+ (edition 2024) |
-| bee-rust | 1.7.0 (vendored under `crates/`; local router/config patches preserved) |
+| bee-rust | 1.8.1 (vendored under `crates/`; local router/config patches preserved) |
 | MySQL | 8.0+ (developed on 8.4, utf8mb4) |
 | Node / pnpm | Node 22.12+ / pnpm 10+ |
 | nginx | any recent version (only needed for production deployment) |

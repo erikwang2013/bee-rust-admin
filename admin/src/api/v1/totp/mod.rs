@@ -204,7 +204,7 @@ pub async fn disable(
     }
     // 解绑与删备用码必须同事务（M2）：分开写时删码失败会留下「已解绑但旧备用码还在」，
     // 重试又因未绑定而早退，旧码就永远删不掉了。
-    let mut conn = state.db.get().await.map_err(ApiError::from)?;
+    let conn = state.db.get().await.map_err(ApiError::from)?;
     conn.begin().await.map_err(ApiError::from)?;
     let result: Result<(), ApiError> = async {
         // 一次性账本跟着密钥一起清（S1）：留着的话，重新绑定后旧步号的高水位还在，
@@ -332,7 +332,7 @@ pub async fn backup_codes(
     // 删旧 + 插新在同一事务里：生成到一半失败不能把用户仅剩的备用码清空。
     // 先对 admin 行 FOR UPDATE 锁住并复核状态/密钥快照：与 disable 串行，
     // 防止在 totp_enabled=0 之后还留下一批「旧码」。
-    let mut conn = state.db.get().await.map_err(ApiError::from)?;
+    let conn = state.db.get().await.map_err(ApiError::from)?;
     conn.begin().await.map_err(ApiError::from)?;
     let result: Result<(), ApiError> = async {
         let rows = conn

@@ -12,6 +12,7 @@ use bee_session::Session;
 use bee_template::TemplateEngine;
 
 use crate::context::CookieOptions;
+use crate::idempotency::{IdempotencyConfig, middleware as idempotency_middleware};
 use crate::latency::{LatencyConfig, middleware as latency_middleware};
 use crate::{Context, Controller, Filter};
 
@@ -93,6 +94,7 @@ pub struct Router<S = ()> {
     /// 按路径前缀覆盖的超时，匹配时取最长前缀。
     timeout_overrides: Vec<(String, Duration)>,
     latency: Option<LatencyConfig>,
+    idempotency: Option<IdempotencyConfig>,
     context: Option<Arc<ContextConfig>>,
 }
 
@@ -113,6 +115,7 @@ impl<S> Router<S> {
             timeout: Duration::from_secs(30),
             timeout_overrides: Vec::new(),
             latency: None,
+            idempotency: None,
             context: None,
         }
     }
@@ -169,48 +172,77 @@ impl<S> Router<S> {
         self
     }
 
+    /// Enable opt-in idempotency/replay for non-`GET`/`HEAD` requests that
+    /// carry an `Idempotency-Key` header.
+    ///
+    /// Keyed requests have their body buffered (up to
+    /// [`IdempotencyConfig::max_request_body`]) so it can be part of the cache
+    /// key; it runs inside the router's 30 s timeout. Completed eligible `2xx`
+    /// responses are stored in [`IdempotencyConfig`]'s cache and replayed on
+    /// retry; concurrent duplicates in this process get `409`, invalid keys
+    /// get `400`, and oversized bodies get `413`. See [`crate::idempotency`]
+    /// for the full semantics and limits.
+    pub fn idempotency(mut self, config: IdempotencyConfig) -> Self {
+        self.idempotency = Some(config);
+        self
+    }
+
     /// Build the router without supplying state. Handlers using
     /// [`axum::extract::State`] require [`Router::with_state`] instead.
     ///
-    /// Every route gets the configured body limit (see [`Router::body_limit`])
-    /// and a 30 s request timeout unless overridden per prefix (see
-    /// [`Router::timeout_for`]). With [`Router::latency`], `GET`/`HEAD`
-    /// additionally get the configured deadline and stale-cache fallback.
+    /// Every route gets a 2 MiB body limit and a 30 s request timeout.
+    /// With [`Router::latency`], `GET`/`HEAD` additionally get the configured
+    /// deadline and stale-cache fallback. With [`Router::idempotency`],
+    /// idempotency runs inside the 30 s timeout so cache I/O, body buffering,
+    /// and the handler share that budget; replays skip the handler.
     pub fn build(self) -> AxumRouter<S>
     where
         S: Clone + Send + Sync + 'static,
     {
-        let Router { routes, body_limit, timeout, timeout_overrides, latency, context: _ } = self;
+        let Router {
+            routes,
+            body_limit,
+            timeout,
+            timeout_overrides,
+            latency,
+            idempotency,
+            context: _,
+        } = self;
         let mut router = AxumRouter::new();
         for (path, method_router) in routes {
             let route_timeout = pick_timeout(timeout, &timeout_overrides, &path);
-            router = router.route(
-                &path,
-                method_router.route_layer(
-                    // Per-route stack: the error handling must be outside the
-                    // timeout so the composed service's error is `Infallible`.
-                    tower::ServiceBuilder::new()
-                        .layer(axum::error_handling::HandleErrorLayer::new(
-                            |err: axum::BoxError| async move {
-                                if err.is::<tower::timeout::error::Elapsed>() {
-                                    error_response(StatusCode::REQUEST_TIMEOUT, "请求超时")
-                                } else {
-                                    error_response(
-                                        StatusCode::INTERNAL_SERVER_ERROR,
-                                        "服务器内部错误",
-                                    )
-                                }
-                            },
-                        ))
-                        .layer(tower::timeout::TimeoutLayer::new(route_timeout)),
+            // Per-route stack: the error handling must be outside the timeout so
+            // the composed service's error is `Infallible`. Idempotency sits
+            // inside the timeout so cache I/O, request/response body buffering,
+            // and the handler share that route's budget.
+            let error_layer = tower::ServiceBuilder::new().layer(
+                axum::error_handling::HandleErrorLayer::new(
+                    |err: axum::BoxError| async move {
+                        if err.is::<tower::timeout::error::Elapsed>() {
+                            error_response(StatusCode::REQUEST_TIMEOUT, "请求超时")
+                        } else {
+                            error_response(StatusCode::INTERNAL_SERVER_ERROR, "服务器内部错误")
+                        }
+                    },
                 ),
             );
+            let method_router = match &idempotency {
+                Some(config) => method_router.layer(
+                    error_layer
+                        .layer(tower::timeout::TimeoutLayer::new(route_timeout))
+                        .layer(from_fn_with_state(config.clone(), idempotency_middleware)),
+                ),
+                None => method_router.layer(
+                    error_layer.layer(tower::timeout::TimeoutLayer::new(route_timeout)),
+                ),
+            };
+            router = router.route(&path, method_router);
         }
         // 请求体上限对整棵路由树生效，别下放到单条路由。
         let router = router.layer(axum::extract::DefaultBodyLimit::max(body_limit));
         // Added last, so it is the outermost layer: the latency deadline wins
-        // over the 30s timeout for GET/HEAD. A timed-out handler moved to the
-        // background still runs inside the inner 30s timeout.
+        // over the timeout for GET/HEAD. A timed-out handler moved to the
+        // background still runs inside the inner timeout.
         match latency {
             Some(config) => router.layer(from_fn_with_state(config, latency_middleware)),
             None => router,
@@ -391,87 +423,7 @@ mod tests {
         let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"count=42");
     }
-
-    #[tokio::test]
-    async fn error_response_uses_json_envelope() {
-        for (status, msg) in [
-            (StatusCode::REQUEST_TIMEOUT, "请求超时"),
-            (StatusCode::INTERNAL_SERVER_ERROR, "服务器内部错误"),
-        ] {
-            let res = error_response(status, msg);
-            assert_eq!(res.status(), status);
-            assert_eq!(
-                res.headers()[axum::http::header::CONTENT_TYPE].to_str().unwrap(),
-                "application/json"
-            );
-            let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(
-                json,
-                serde_json::json!({ "code": status.as_u16(), "msg": msg, "data": null })
-            );
-        }
-    }
-
-    async fn body_len(body: axum::body::Bytes) -> String {
-        body.len().to_string()
-    }
-
-    #[tokio::test]
-    async fn body_limit_defaults_to_2_mib_and_is_configurable() {
-        assert_eq!(Router::<()>::new().body_limit, 2 * 1024 * 1024);
-
-        let app = Router::new().body_limit(4).ns("/api", |ns| ns.post("/len", body_len));
-        let res = app
-            .build()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/len")
-                    .body(Body::from("hello"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
-
-        let app = Router::new().body_limit(8).ns("/api", |ns| ns.post("/len", body_len));
-        let res = app
-            .build()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/len")
-                    .body(Body::from("hello"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
-        assert_eq!(&body[..], b"5");
-    }
-
-    #[test]
-    fn timeout_defaults_to_30s_and_overrides_use_longest_prefix() {
-        let router = Router::<()>::new();
-        assert_eq!(router.timeout, Duration::from_secs(30));
-        assert_eq!(
-            pick_timeout(router.timeout, &router.timeout_overrides, "/api/v1/imports"),
-            Duration::from_secs(30)
-        );
-
-        let router = Router::<()>::new()
-            .timeout_for("/api/v1/imports", Duration::from_secs(180))
-            .timeout_for("/api/v1/imports/slow", Duration::from_secs(300))
-            .timeout_for("/metrics", Duration::from_secs(5));
-        let pick = |path: &str| pick_timeout(router.timeout, &router.timeout_overrides, path);
-
-        assert_eq!(pick("/api/v1/imports"), Duration::from_secs(180));
-        assert_eq!(pick("/api/v1/imports/template"), Duration::from_secs(180));
-        assert_eq!(pick("/api/v1/imports/slow/path"), Duration::from_secs(300));
-        assert_eq!(pick("/metrics"), Duration::from_secs(5));
-        // 没有前缀命中的路由回落到默认 30 秒
-        assert_eq!(pick("/api/v1/admins"), Duration::from_secs(30));
-    }
 }
+
+#[cfg(test)]
+mod extra_tests;

@@ -368,7 +368,7 @@ pub async fn remove(
 
     // notice_read 是复合主键（notice_id, admin_id），按主键删不适用，走带参裸 SQL；
     // Db 层没有事务，事务开在 Pool::get() 拿到的连接上（三条删除必须在同一个连接上）。
-    let mut conn = state.db.get().await.map_err(ApiError::from)?;
+    let conn = state.db.get().await.map_err(ApiError::from)?;
     conn.begin().await.map_err(ApiError::from)?;
     let result = async {
         conn.execute("DELETE FROM notice_read WHERE notice_id = ?", &[DbValue::from(id)]).await?;

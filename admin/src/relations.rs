@@ -62,7 +62,7 @@ impl RelationsExt for Pool {
         target: &str,
         ids: &[i64],
     ) -> Result<(), OrmError> {
-        let mut conn = self.get().await?;
+        let conn = self.get().await?;
         conn.begin().await?;
         let result = async {
             conn.execute(

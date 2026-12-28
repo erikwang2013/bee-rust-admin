@@ -29,7 +29,7 @@ mod redis_cluster;
 #[cfg(feature = "redis-cluster")]
 pub use redis_cluster::RedisClusterCache;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum CacheError {
     #[error("key not found")]
     NotFound,
@@ -55,6 +55,9 @@ pub trait Cache: Send + Sync {
     /// If the key does not exist, it is set to 0 before incrementing.
     async fn incr(&self, key: &str) -> Result<i64, CacheError>;
 }
+
+pub mod protect;
+pub use protect::ProtectedCache;
 
 struct MemoryEntry {
     value: Vec<u8>,
