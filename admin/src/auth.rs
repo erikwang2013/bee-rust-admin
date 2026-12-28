@@ -250,7 +250,7 @@ pub(crate) async fn revoke_sessions(
     new_password: Option<&str>,
 ) -> Result<i32, ApiError> {
     let updated_at = crate::util::now();
-    let mut conn = state.db.get().await.map_err(ApiError::from)?;
+    let conn = state.db.get().await.map_err(ApiError::from)?;
     conn.begin().await.map_err(ApiError::from)?;
     let result: Result<i32, ApiError> = async {
         match new_password {

@@ -7,11 +7,16 @@
 //! sent through the `Pool` itself may each land on a different connection.
 //! `CheckedConn::begin` / `commit` / `rollback` issue `BEGIN` / `COMMIT` /
 //! `ROLLBACK` over the text protocol (`query_drop`) — MySQL 8 rejects those
-//! statements in the prepared-statement protocol (error 1295). Dropping a
-//! `CheckedConn` returns the connection to the pool;
-//! the pool resets it on the next check-out (`reset_connection`, on by
-//! default), which rolls back a leftover transaction. Always end a
-//! transaction with `commit()` or `rollback()` — until then it holds locks.
+//! statements in the prepared-statement protocol (error 1295). A `CheckedConn`
+//! dropped mid-transaction spawns a best-effort `ROLLBACK` on the current
+//! tokio runtime and keeps the connection alive until it finishes; without a
+//! runtime (or during shutdown) the connection returns to the pool, which
+//! resets it on the next check-out (`reset_connection`, on by default) and
+//! rolls back the leftover transaction. Only transactions started with
+//! `begin()` are tracked. Always end a transaction with `commit()` or
+//! `rollback()` — until then it holds locks. `CheckedConn` implements [`Db`],
+//! so `Model` / `QuerySet` calls can run inside the transaction by passing
+//! `&conn`.
 //!
 //! mysql_async 0.37 exposes `Pool::metrics()`, but this wrapper does not
 //! surface it: [`Pool::pool_status`] reports `max_size` only, with `size` /
@@ -29,6 +34,8 @@
 //! # }
 //! ```
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -36,9 +43,13 @@ use mysql_async::consts::ColumnType;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Opts, OptsBuilder, Pool as MysqlPool, PoolConstraints, PoolOpts};
 use serde_json::Value as Json;
+use tokio::sync::Mutex;
 
 use super::{PoolStatus, Row, conn_err, query_err};
 use crate::{Db, Dialect, OrmError, Result, Value};
+
+mod ops;
+use ops::*;
 
 /// ponytail: fixed 30s — mysql_async has no acquire timeout; make it
 /// configurable when a caller needs to tune it.
@@ -80,7 +91,7 @@ impl Pool {
                 )
             })?
             .map_err(conn_err)?;
-        Ok(CheckedConn { conn })
+        Ok(CheckedConn { conn: Arc::new(Mutex::new(conn)), in_transaction: AtomicBool::new(false) })
     }
 
     pub async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
@@ -107,11 +118,12 @@ impl Db for Pool {
         Pool::execute(self, sql, params).await
     }
 
-    /// No `RETURNING` in MySQL: insert, then read the row back on the same
-    /// connection. The key comes from `LAST_INSERT_ID()` only when the pk
-    /// column is `AUTO_INCREMENT` — an explicit value leaves it untouched,
-    /// and a pooled connection may carry an id from an earlier insert, so
-    /// `None` is returned otherwise and `create` falls back to a pk select.
+    /// No `RETURNING` in MySQL: insert, then read the row back on one
+    /// checked-out connection. The key comes from `LAST_INSERT_ID()` only when
+    /// the pk column is `AUTO_INCREMENT` — an explicit value leaves it
+    /// untouched, and a pooled connection may carry an id from an earlier
+    /// insert, so `None` is returned otherwise and `create` falls back to a pk
+    /// select.
     async fn insert_returning(
         &self,
         table: &str,
@@ -119,23 +131,8 @@ impl Db for Pool {
         sql: &str,
         params: &[Value],
     ) -> Result<Option<Row>> {
-        let mut conn = self.get().await?;
-        conn.execute(sql, params).await?;
-        let auto = "SELECT COUNT(*) AS n FROM information_schema.columns \
-                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
-                    AND COLUMN_NAME = ? AND EXTRA LIKE '%auto_increment%'";
-        let args = [Value::Text(table.to_owned()), Value::Text(pk_column.to_owned())];
-        let found = conn
-            .query(auto, &args)
-            .await?
-            .first()
-            .and_then(|row| row.get("n"))
-            .and_then(Json::as_i64)
-            .unwrap_or(0);
-        if found == 0 {
-            return Ok(None);
-        }
-        read_back_auto(&mut conn, table, pk_column).await
+        let conn = self.get().await?;
+        insert_returning_on(&conn, table, pk_column, sql, params).await
     }
 
     /// The fast path: the model's [`ColumnDef::auto_increment`] hint replaces
@@ -158,71 +155,114 @@ impl Db for Pool {
         sql: &str,
         params: &[Value],
     ) -> Result<Option<Row>> {
-        match auto_increment {
-            None => self.insert_returning(table, pk_column, sql, params).await,
-            Some(false) => {
-                self.execute(sql, params).await?;
-                Ok(None)
-            }
-            Some(true) => {
-                let mut conn = self.get().await?;
-                conn.execute(sql, params).await?;
-                read_back_auto(&mut conn, table, pk_column).await
-            }
-        }
+        let conn = self.get().await?;
+        insert_returning_auto_on(&conn, table, pk_column, auto_increment, sql, params).await
     }
-}
-
-/// Read the row just inserted on `conn` back by `LAST_INSERT_ID()`.
-async fn read_back_auto(
-    conn: &mut CheckedConn,
-    table: &str,
-    pk_column: &str,
-) -> Result<Option<Row>> {
-    let rows = conn.query("SELECT LAST_INSERT_ID() AS id", &[]).await?;
-    let Some(pk) = rows.first().and_then(|row| row.get("id")).and_then(Json::as_i64) else {
-        return Ok(None);
-    };
-    let select = format!("SELECT * FROM {table} WHERE {pk_column} = ? LIMIT 1");
-    Ok(conn.query(&select, &[Value::Int(pk)]).await?.into_iter().next())
 }
 
 /// A checked-out MySQL connection, returned to the pool on drop.
 pub struct CheckedConn {
-    conn: mysql_async::Conn,
+    // Interior mutability: mysql_async's `Conn` methods need `&mut`, while
+    // `Db` methods take `&self`. The Arc lets `Drop` spawn a rollback task
+    // that keeps the connection alive until it finishes.
+    conn: Arc<Mutex<mysql_async::Conn>>,
+    in_transaction: AtomicBool,
 }
 
 impl CheckedConn {
-    /// `&mut` because mysql_async's `Conn` methods require it.
-    pub async fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
-        let rows: Vec<mysql_async::Row> =
-            self.conn.exec(sql, bind(params)).await.map_err(query_err)?;
-        Ok(rows.into_iter().map(row_to_json).collect())
+    pub async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
+        let mut conn = self.conn.lock().await;
+        query_conn(&mut conn, sql, params).await
     }
 
-    /// `&mut` because mysql_async's `Conn` methods require it.
-    pub async fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64> {
-        self.conn.exec_drop(sql, bind(params)).await.map_err(query_err)?;
-        Ok(self.conn.affected_rows())
+    pub async fn execute(&self, sql: &str, params: &[Value]) -> Result<u64> {
+        let mut conn = self.conn.lock().await;
+        execute_conn(&mut conn, sql, params).await
     }
 
     /// `BEGIN` on this connection. See the module docs on transactions.
     ///
     /// The three transaction-control statements go through the text protocol
     /// (`query_drop`), not `execute`: MySQL 8 rejects `BEGIN` / `COMMIT` /
-    /// `ROLLBACK` in the prepared-statement protocol with error 1295.
-    pub async fn begin(&mut self) -> Result<()> {
-        self.conn.query_drop("BEGIN").await.map_err(query_err)
+    /// `ROLLBACK` in the prepared-statement protocol with error 1295. The
+    /// flag is updated while the connection lock is still held.
+    pub async fn begin(&self) -> Result<()> {
+        let mut conn = self.conn.lock().await;
+        conn.query_drop("BEGIN").await.map_err(query_err)?;
+        self.in_transaction.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// `COMMIT` the transaction started with [`CheckedConn::begin`].
-    pub async fn commit(&mut self) -> Result<()> {
-        self.conn.query_drop("COMMIT").await.map_err(query_err)
+    pub async fn commit(&self) -> Result<()> {
+        let mut conn = self.conn.lock().await;
+        conn.query_drop("COMMIT").await.map_err(query_err)?;
+        self.in_transaction.store(false, Ordering::Release);
+        Ok(())
     }
 
     /// `ROLLBACK` the transaction started with [`CheckedConn::begin`].
-    pub async fn rollback(&mut self) -> Result<()> {
-        self.conn.query_drop("ROLLBACK").await.map_err(query_err)
+    pub async fn rollback(&self) -> Result<()> {
+        let mut conn = self.conn.lock().await;
+        conn.query_drop("ROLLBACK").await.map_err(query_err)?;
+        self.in_transaction.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Db for CheckedConn {
+    fn dialect(&self) -> Option<Dialect> {
+        Some(Dialect::Mysql)
+    }
+
+    async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
+        CheckedConn::query(self, sql, params).await
+    }
+
+    async fn execute(&self, sql: &str, params: &[Value]) -> Result<u64> {
+        CheckedConn::execute(self, sql, params).await
+    }
+
+    async fn insert_returning(
+        &self,
+        table: &str,
+        pk_column: &str,
+        sql: &str,
+        params: &[Value],
+    ) -> Result<Option<Row>> {
+        insert_returning_on(self, table, pk_column, sql, params).await
+    }
+
+    async fn insert_returning_auto(
+        &self,
+        table: &str,
+        pk_column: &str,
+        auto_increment: Option<bool>,
+        sql: &str,
+        params: &[Value],
+    ) -> Result<Option<Row>> {
+        insert_returning_auto_on(self, table, pk_column, auto_increment, sql, params).await
+    }
+}
+
+impl Drop for CheckedConn {
+    fn drop(&mut self) {
+        if !self.in_transaction.load(Ordering::Acquire) {
+            return;
+        }
+        // Best effort: spawn ROLLBACK on the current runtime, keeping the
+        // connection alive via the Arc until it finishes so it returns to the
+        // pool only after the rollback.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let conn = Arc::clone(&self.conn);
+            handle.spawn(async move {
+                let mut conn = conn.lock().await;
+                let _ = conn.query_drop("ROLLBACK").await;
+            });
+        }
+        // No runtime (or during shutdown): the spawned task cannot run and the
+        // pool's check-out reset rolls the transaction back on next checkout.
     }
 }
 

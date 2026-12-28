@@ -26,8 +26,10 @@
 //! `CheckedConn::begin` / `commit` / `rollback` issue `BEGIN` / `COMMIT` /
 //! `ROLLBACK`. Always end a transaction with `commit()` or `rollback()` before
 //! the `CheckedConn` goes out of scope — dropping one mid-transaction is
-//! cleaned up on a best-effort basis (see each backend module: sqlite and
-//! postgres roll back on drop, mysql relies on the pool's check-out reset).
+//! cleaned up on a best-effort basis (see each backend module: sqlite rolls
+//! back synchronously on drop, postgres and mysql spawn a rollback on the
+//! current runtime; mysql falls back to the pool's check-out reset without a
+//! runtime).
 
 /// One result row: column name → JSON value.
 pub type Row = serde_json::Map<String, serde_json::Value>;

@@ -227,7 +227,7 @@ pub async fn type_remove(
         .ok_or(ApiError::NotFound)?;
 
     // Db 层没有事务：事务开在 Pool::get() 拿到的连接上（语句走连接，不能走池）
-    let mut conn = state.db.get().await.map_err(ApiError::from)?;
+    let conn = state.db.get().await.map_err(ApiError::from)?;
     conn.begin().await.map_err(ApiError::from)?;
     let result = async {
         let items_deleted = conn

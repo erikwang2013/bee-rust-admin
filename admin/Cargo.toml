@@ -12,11 +12,11 @@ publish = false
 #
 # 注意 `router` 只启用 **依赖** `bee_logs`/`bee_config`，而 `bee_rust::bee_logs`
 # 这类 re-export 由**同名特性** `logs`/`config` 门控 —— 两组都得列。
-bee_rust = { version = "1.7.0", path = "../crates/bee_rust", default-features = false, features = ["router", "orm", "logs", "config"] }
+bee_rust = { version = "1.8.1", path = "../crates/bee_rust", default-features = false, features = ["router", "orm", "logs", "config"] }
 # 派生宏生成的代码引用 bee_orm::… 路径，必须直接依赖。
 # mysql：本项目只连 MySQL（上游按后端分特性，默认一个都没开）；
 # chrono：模型里大量 chrono::NaiveDateTime 字段，不开这个特性读取路径编不过。
-bee_orm = { version = "1.7.0", path = "../crates/bee_orm", features = ["mysql", "chrono"] }
+bee_orm = { version = "1.8.1", path = "../crates/bee_orm", features = ["mysql", "chrono"] }
 # multipart：头像分片上传的表单提取器（axum 0.8 默认不带，得显式开）
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }
@@ -116,7 +116,7 @@ lettre = { version = "0.11", default-features = false, features = [
 # 集成测试直连 MySQL 建库/清表/断言用（src 已不再依赖 sqlx —— 迁移后连裸 SQL
 # 都走框架的 Db::query/execute）。
 # 走本地最小的 sqlx 替身（tests-support/sqlx-compat）：sqlx 伞包会把 sqlx-sqlite
-# 带进仓库级解析，与 bee_orm 1.7 的 rusqlite 0.43 在 libsqlite3-sys 上 links 冲突；
+# 带进仓库级解析，与 bee_orm 1.8 的 rusqlite 0.43 在 libsqlite3-sys 上 links 冲突；
 # 替身只重导出 sqlx-core + sqlx-mysql，测试里的 `sqlx::…` 路径不变。
 # chrono 特性由替身打开：测试里读 DATETIME 列需要 `NaiveDateTime: sqlx::Type/Decode`。
 sqlx = { package = "sqlx-compat", path = "tests-support/sqlx-compat" }

@@ -244,7 +244,7 @@ docker-compose.tls.yml  HTTPS 叠加（certs/ + TLS nginx 模板）
 | 组件 | 版本 |
 |---|---|
 | Rust | 1.99+（edition 2024） |
-| bee-rust | 1.7.0（本仓 `crates/` 同步；保留本地路由/配置补丁） |
+| bee-rust | 1.8.1（本仓 `crates/` 同步：缓存三防 `ProtectedCache`、事务 ORM `CheckedConn`、幂等重放；保留本地路由/配置补丁） |
 | MySQL | 8.0+（开发于 8.4，utf8mb4） |
 | Node / pnpm | Node 22.12+ / pnpm 10+ |
 | nginx | 任意近期版本（仅生产部署需要） |

@@ -200,7 +200,7 @@ pub(crate) async fn write_all<'a>(
         .map_err(|e| ApiError::internal(format!("管理员密码批量哈希失败: {e}")))?
     };
 
-    let mut conn = state.db.get().await.map_err(ApiError::from)?;
+    let conn = state.db.get().await.map_err(ApiError::from)?;
     conn.begin().await.map_err(ApiError::from)?;
     let mut created = 0i64;
     for item in items {
@@ -211,7 +211,7 @@ pub(crate) async fn write_all<'a>(
                 })?;
                 let mut row = row.clone();
                 row.password = password;
-                insert_tx(&mut conn, &row).await.map_err(|e| conflict(e, "用户名已存在"))?;
+                insert_tx(&conn, &row).await.map_err(|e| conflict(e, "用户名已存在"))?;
                 for rid in role_ids {
                     conn.execute(
                         "INSERT INTO admin_role (admin_id, role_id) VALUES (?, ?)",
@@ -222,9 +222,9 @@ pub(crate) async fn write_all<'a>(
                 }
                 Ok(())
             }
-            Item::Dept(d) => insert_tx(&mut conn, d).await,
+            Item::Dept(d) => insert_tx(&conn, d).await,
             Item::Dict(d) => {
-                insert_tx(&mut conn, d).await.map_err(|e| conflict(e, "该类型下字典值已存在"))
+                insert_tx(&conn, d).await.map_err(|e| conflict(e, "该类型下字典值已存在"))
             }
         };
         if let Err(e) = r {
@@ -248,10 +248,11 @@ pub(crate) fn conflict(e: ApiError, taken: &str) -> ApiError {
     }
 }
 
-/// 事务内单行插入。`CheckedConn` 不是 `Db`（见 bee_orm），`Model::insert` 用不了 ——
-/// 这里照它的拼法来一份：列名来自模型的 `insert_values`，值一律走绑定参数。
+/// 事务内单行插入。`CheckedConn` 在 bee_orm 1.8 起实现 `Db`，但这里需要统一拦截
+/// `auto_now` 列并保留冲突映射，仍按 `Model::insert` 的拼法写：列名来自模型的
+/// `insert_values`，值一律走绑定参数。
 /// 导入的模型都不声明 `auto_now`；哪天有模型声明了，宁可直接报错也不要写出没有时间戳的行。
-pub(crate) async fn insert_tx<M: Model>(conn: &mut CheckedConn, row: &M) -> Result<(), ApiError> {
+pub(crate) async fn insert_tx<M: Model>(conn: &CheckedConn, row: &M) -> Result<(), ApiError> {
     if !M::auto_now_add_columns().is_empty() || !M::auto_now_columns().is_empty() {
         return Err(ApiError::internal(format!(
             "{} 声明了 auto_now，导入路径不支持（请在 insert_tx 里补时间戳注入）",

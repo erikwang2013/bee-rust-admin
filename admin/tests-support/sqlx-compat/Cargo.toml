@@ -1,7 +1,7 @@
 # 测试夹具用的 sqlx 最小替身，只重导出 sqlx-core + sqlx-mysql。
 #
 # 为什么不用 sqlx 伞包：伞包 manifest 把 sqlx-sqlite 列为可选依赖，Cargo 解析
-# 锁文件时会把它一起解出来；它依赖的 libsqlite3-sys 与框架 bee_orm 1.7 的
+# 锁文件时会把它一起解出来；它依赖的 libsqlite3-sys 与框架 bee_orm 1.8 的
 # rusqlite 0.43 都声明 `links = "sqlite3"`，在仓库级解析里直接冲突（即使
 # sqlite feature 从未开启）。本项目测试只连 MySQL，直接依赖驱动子包即可绕开。
 #

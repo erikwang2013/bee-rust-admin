@@ -14,7 +14,8 @@
 //! `ROLLBACK`. A `CheckedConn` dropped mid-transaction runs a blocking
 //! `ROLLBACK` before the connection returns to the pool; only transactions
 //! started with `begin()` are tracked. Always end a transaction with
-//! `commit()` or `rollback()`.
+//! `commit()` or `rollback()`. `CheckedConn` implements [`Db`], so `Model` /
+//! `QuerySet` calls can run inside the transaction by passing `&conn`.
 //!
 //! ```no_run
 //! # async fn demo() -> Result<(), bee_orm::OrmError> {
@@ -28,6 +29,7 @@
 //! # }
 //! ```
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
@@ -74,7 +76,7 @@ impl Pool {
     /// (`begin` … `commit` / `rollback`).
     pub fn get(&self) -> Result<CheckedConn> {
         let conn = self.inner.get().map_err(conn_err)?;
-        Ok(CheckedConn { conn, in_transaction: AtomicBool::new(false) })
+        Ok(CheckedConn { conn: Mutex::new(conn), in_transaction: AtomicBool::new(false) })
     }
 
     /// Run a query on a pooled connection (on `spawn_blocking`).
@@ -140,13 +142,20 @@ impl Db for Pool {
 
 /// A checked-out SQLite connection, returned to the pool on drop.
 pub struct CheckedConn {
-    conn: r2d2::PooledConnection<SqliteConnectionManager>,
+    // `Mutex` makes the connection `Sync` (rusqlite's `Connection` is only
+    // `Send`), as `Db` requires.
+    conn: Mutex<r2d2::PooledConnection<SqliteConnectionManager>>,
     in_transaction: AtomicBool,
 }
 
 impl CheckedConn {
+    fn locked(&self) -> std::sync::MutexGuard<'_, r2d2::PooledConnection<SqliteConnectionManager>> {
+        self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
-        let mut stmt = self.conn.prepare(sql).map_err(query_err)?;
+        let conn = self.locked();
+        let mut stmt = conn.prepare(sql).map_err(query_err)?;
         let names: Vec<String> = stmt.column_names().map(|n| n.to_string()).collect();
         let mut rows = stmt.query(params_from_iter(params)).map_err(query_err)?;
         let mut out = Vec::new();
@@ -161,29 +170,59 @@ impl CheckedConn {
     }
 
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<u64> {
-        let affected = self.conn.execute(sql, params_from_iter(params)).map_err(query_err)?;
+        let affected = self.locked().execute(sql, params_from_iter(params)).map_err(query_err)?;
         Ok(affected as u64)
     }
 
     /// `BEGIN` on this connection. See the module docs on transactions.
     pub fn begin(&self) -> Result<()> {
-        self.conn.execute_batch("BEGIN").map_err(query_err)?;
+        self.locked().execute_batch("BEGIN").map_err(query_err)?;
         self.in_transaction.store(true, Ordering::Relaxed);
         Ok(())
     }
 
     /// `COMMIT` the transaction started with [`CheckedConn::begin`].
     pub fn commit(&self) -> Result<()> {
-        self.conn.execute_batch("COMMIT").map_err(query_err)?;
+        self.locked().execute_batch("COMMIT").map_err(query_err)?;
         self.in_transaction.store(false, Ordering::Relaxed);
         Ok(())
     }
 
     /// `ROLLBACK` the transaction started with [`CheckedConn::begin`].
     pub fn rollback(&self) -> Result<()> {
-        self.conn.execute_batch("ROLLBACK").map_err(query_err)?;
+        self.locked().execute_batch("ROLLBACK").map_err(query_err)?;
         self.in_transaction.store(false, Ordering::Relaxed);
         Ok(())
+    }
+}
+
+/// `Db` methods run the synchronous driver calls directly on the calling
+/// thread (matching the inherent methods); from async code a long statement
+/// blocks that worker task — wrap the work in `spawn_blocking` when it matters.
+#[async_trait]
+impl Db for CheckedConn {
+    fn dialect(&self) -> Option<Dialect> {
+        Some(Dialect::Sqlite)
+    }
+
+    async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
+        CheckedConn::query(self, sql, params)
+    }
+
+    async fn execute(&self, sql: &str, params: &[Value]) -> Result<u64> {
+        CheckedConn::execute(self, sql, params)
+    }
+
+    /// `INSERT … RETURNING *` — the stored row, read on this connection.
+    async fn insert_returning(
+        &self,
+        _table: &str,
+        _pk_column: &str,
+        sql: &str,
+        params: &[Value],
+    ) -> Result<Option<Row>> {
+        let sql = format!("{sql} RETURNING *");
+        Ok(CheckedConn::query(self, &sql, params)?.into_iter().next())
     }
 }
 
@@ -191,7 +230,8 @@ impl Drop for CheckedConn {
     fn drop(&mut self) {
         if self.in_transaction.load(Ordering::Relaxed) {
             // Best effort: the connection returns to the pool either way.
-            let _ = self.conn.execute_batch("ROLLBACK");
+            let conn = self.conn.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = conn.execute_batch("ROLLBACK");
         }
     }
 }

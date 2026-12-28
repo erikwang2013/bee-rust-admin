@@ -308,7 +308,7 @@ pub async fn remove(
     // 只删**未绑定**的附件（`entity_type = ''` 或 `entity_id = 0`）：行没了，
     // `attach_orphan_clean` 才会回收盘上的文件。绑在公告上的附件是公开配图，**保留**
     // —— 公告还在，删了图就裂了；这类文件由删除公告的路径负责回收。
-    let mut conn = state.db.get().await.map_err(ApiError::from)?;
+    let conn = state.db.get().await.map_err(ApiError::from)?;
     conn.begin().await.map_err(ApiError::from)?;
     let result = async {
         conn.execute("DELETE FROM admin_role WHERE admin_id = ?", &[DbValue::from(id)]).await?;

@@ -102,7 +102,7 @@ pub async fn save(state: &AppState, cfg: &NotifyConfig) -> Result<(), ApiError> 
         (KEY_SMTP_ENCRYPTION, cfg.smtp_encryption.clone()),
         (KEY_EMAIL_NOTICE_ENABLED, bool_str(cfg.email_notice_enabled)),
     ];
-    let mut conn = state.db.get().await.map_err(ApiError::from)?;
+    let conn = state.db.get().await.map_err(ApiError::from)?;
     conn.begin().await.map_err(ApiError::from)?;
     let result: Result<(), ApiError> = async {
         for (key, value) in pairs {
